@@ -127,15 +127,30 @@ jobs:
           echo "::endgroup::"
 
           echo "::group::Install prebuilt ipsw and glslang"
+          mkdir -p "$SRC_DIR/ipsw"
           curl -fsSL "https://github.com/blacktop/ipsw/releases/download/v3.1.757/ipsw_3.1.757_macOS_x86_64.tar.gz" \
-            | tar -xzf - -C "$TOOLS/bin" ipsw
+            | tar -xzf - -C "$SRC_DIR/ipsw"
+          IPSW_BIN="$(find "$SRC_DIR/ipsw" \( -type f -o -type l \) -name ipsw | head -n 1)"
+          if [ -z "$IPSW_BIN" ]; then
+            echo "ipsw binary not found in archive" >&2
+            ls -la "$SRC_DIR/ipsw" >&2
+            exit 1
+          fi
+          cp -L "$IPSW_BIN" "$TOOLS/bin/ipsw"
           chmod +x "$TOOLS/bin/ipsw"
+
           mkdir -p "$SRC_DIR/glslang"
           curl -fsSL "https://github.com/KhronosGroup/glslang/releases/download/16.6.0/glslang-16.6.0-macos-universal-release.tar.gz" \
             | tar -xzf - -C "$SRC_DIR/glslang"
-          GLSLANG_BIN="$(find "$SRC_DIR/glslang" -type f -name glslangValidator | head -n 1)"
-          test -n "$GLSLANG_BIN"
-          cp "$GLSLANG_BIN" "$TOOLS/bin/glslangValidator"
+          cp -a "$SRC_DIR/glslang/." "$TOOLS/"
+          if [ ! -e "$TOOLS/bin/glslangValidator" ] && [ -x "$TOOLS/bin/glslang" ]; then
+            ln -sf glslang "$TOOLS/bin/glslangValidator"
+          fi
+          if [ ! -x "$TOOLS/bin/glslangValidator" ]; then
+            echo "glslangValidator missing after unpacking glslang" >&2
+            ls -la "$SRC_DIR/glslang" "$TOOLS/bin" >&2
+            exit 1
+          fi
           chmod +x "$TOOLS/bin/glslangValidator"
           echo "::endgroup::"
 
