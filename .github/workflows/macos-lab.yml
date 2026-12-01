@@ -105,16 +105,21 @@ jobs:
           uname -m
           BREW_PREFIX="$(brew --prefix)"
           echo "BREW_PREFIX=$BREW_PREFIX"
-          brew install dtc llvm lld llvm@22 lld@22 cmake mtools ninja glslang shaderc spirv-tools bison pkgconf rustup unifdef openssl@3 zstd blacktop/tap/ipsw
+          brew install dtc llvm lld llvm@22 lld@22 cmake mtools ninja glslang shaderc spirv-tools bison pkgconf rustup unifdef openssl@3 zstd
+          mkdir -p "$BREW_PREFIX/bin"
+          curl -fsSL "https://github.com/blacktop/ipsw/releases/download/v3.1.757/ipsw_3.1.757_macOS_$(uname -m).tar.gz" | tar -xz -C "$BREW_PREFIX/bin" ipsw
+          chmod +x "$BREW_PREFIX/bin/ipsw"
+          "$BREW_PREFIX/bin/ipsw" version
           {
             echo "$HOME/.cargo/bin"
+            echo "$BREW_PREFIX/bin"
             echo "$BREW_PREFIX/opt/rustup/bin"
             echo "$BREW_PREFIX/opt/llvm/bin"
             echo "$BREW_PREFIX/opt/lld/bin"
             echo "$BREW_PREFIX/opt/bison/bin"
             echo "$BREW_PREFIX/opt/openssl@3/bin"
           } >> "$GITHUB_PATH"
-          export PATH="$BREW_PREFIX/opt/rustup/bin:$HOME/.cargo/bin:$PATH"
+          export PATH="$BREW_PREFIX/opt/rustup/bin:$HOME/.cargo/bin:$BREW_PREFIX/bin:$PATH"
           python3 - <<'PYTHON'
           import os, subprocess
           from pathlib import Path
