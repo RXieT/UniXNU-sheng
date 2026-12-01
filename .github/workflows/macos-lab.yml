@@ -102,42 +102,83 @@ jobs:
           PYTHON
       - name: Install build tools
         run: |
+          set -euo pipefail
           uname -m
-          BREW_PREFIX="$(brew --prefix)"
-          echo "BREW_PREFIX=$BREW_PREFIX"
-          brew install dtc llvm lld llvm@22 lld@22 cmake mtools ninja glslang shaderc spirv-tools bison pkgconf rustup unifdef openssl@3 zstd
-          mkdir -p "$BREW_PREFIX/bin"
-          curl -fsSL "https://github.com/blacktop/ipsw/releases/download/v3.1.757/ipsw_3.1.757_macOS_$(uname -m).tar.gz" | tar -xz -C "$BREW_PREFIX/bin" ipsw
-          chmod +x "$BREW_PREFIX/bin/ipsw"
-          "$BREW_PREFIX/bin/ipsw" version
+          TOOLS="$RUNNER_TEMP/unixnu-tools"
+          LLVM_DIR="$RUNNER_TEMP/llvm-19"
+          SRC_DIR="$RUNNER_TEMP/tool-src"
+          mkdir -p "$TOOLS/bin" "$LLVM_DIR" "$SRC_DIR"
+
+          echo "::group::Install prebuilt LLVM 19.1.7 (macOS X64)"
+          curl -fsSL "https://github.com/llvm/llvm-project/releases/download/llvmorg-19.1.7/LLVM-19.1.7-macOS-X64.tar.xz" \
+            | tar -xJf - --strip-components=1 -C "$LLVM_DIR"
+          mkdir -p uefi-toolchain
+          UEFI_TOOLCHAIN="$(cd uefi-toolchain && pwd)"
+          for name in clang llvm-lib llvm-rc lld-link; do
+            test -x "$LLVM_DIR/bin/$name" || { echo "Missing LLVM binary: $LLVM_DIR/bin/$name" >&2; exit 1; }
+            ln -sf "$LLVM_DIR/bin/$name" "$UEFI_TOOLCHAIN/$name"
+          done
+          echo "CLANG_BIN=$UEFI_TOOLCHAIN/" >> "$GITHUB_ENV"
+          for name in llvm-as llvm-objcopy llvm-objdump llvm-nm llvm-lib llvm-rc lld-link ld.lld; do
+            if [ -x "$LLVM_DIR/bin/$name" ]; then
+              ln -sf "$LLVM_DIR/bin/$name" "$TOOLS/bin/$name"
+            fi
+          done
+          echo "::endgroup::"
+
+          echo "::group::Install prebuilt ipsw and glslang"
+          curl -fsSL "https://github.com/blacktop/ipsw/releases/download/v3.1.757/ipsw_3.1.757_macOS_x86_64.tar.gz" \
+            | tar -xzf - -C "$TOOLS/bin" ipsw
+          chmod +x "$TOOLS/bin/ipsw"
+          mkdir -p "$SRC_DIR/glslang"
+          curl -fsSL "https://github.com/KhronosGroup/glslang/releases/download/16.6.0/glslang-16.6.0-macos-universal-release.tar.gz" \
+            | tar -xzf - -C "$SRC_DIR/glslang"
+          GLSLANG_BIN="$(find "$SRC_DIR/glslang" -type f -name glslangValidator | head -n 1)"
+          test -n "$GLSLANG_BIN"
+          cp "$GLSLANG_BIN" "$TOOLS/bin/glslangValidator"
+          chmod +x "$TOOLS/bin/glslangValidator"
+          echo "::endgroup::"
+
+          echo "::group::Build bison, dtc, and mtools"
+          curl -fsSL "https://ftp.gnu.org/gnu/bison/bison-3.8.2.tar.xz" | tar -xJf - -C "$SRC_DIR"
+          (cd "$SRC_DIR/bison-3.8.2" && ./configure --prefix="$TOOLS" --disable-nls && make -j4 && make install)
+
+          curl -fsSL "https://git.kernel.org/pub/scm/utils/dtc/dtc.git/snapshot/dtc-1.8.1.tar.gz" | tar -xzf - -C "$SRC_DIR"
+          (cd "$SRC_DIR/dtc-1.8.1" && PATH="$TOOLS/bin:$PATH" make -j4 NO_PYTHON=1 NO_YAML=1 dtc fdtget fdtput && cp dtc fdtget fdtput "$TOOLS/bin/")
+
+          curl -fsSL "https://ftp.gnu.org/gnu/mtools/mtools-4.0.48.tar.bz2" | tar -xjf - -C "$SRC_DIR"
+          (cd "$SRC_DIR/mtools-4.0.48" && ./configure --prefix="$TOOLS" --without-x --disable-floppyd && make -j4 mtools && cp mtools "$TOOLS/bin/mtools" && ln -sf mtools "$TOOLS/bin/mformat" && ln -sf mtools "$TOOLS/bin/mcopy")
+          echo "::endgroup::"
+
           {
+            echo "$TOOLS/bin"
             echo "$HOME/.cargo/bin"
-            echo "$BREW_PREFIX/bin"
-            echo "$BREW_PREFIX/opt/rustup/bin"
-            echo "$BREW_PREFIX/opt/llvm/bin"
-            echo "$BREW_PREFIX/opt/lld/bin"
-            echo "$BREW_PREFIX/opt/bison/bin"
-            echo "$BREW_PREFIX/opt/openssl@3/bin"
           } >> "$GITHUB_PATH"
-          export PATH="$BREW_PREFIX/opt/rustup/bin:$HOME/.cargo/bin:$BREW_PREFIX/bin:$PATH"
-          python3 - <<'PYTHON'
-          import os, subprocess
-          from pathlib import Path
-          brew_opt = Path(subprocess.check_output(['brew', '--prefix'], text=True).strip()) / 'opt'
-          toolchain = Path('uefi-toolchain').resolve()
-          toolchain.mkdir()
-          for name in ('clang', 'llvm-lib', 'llvm-rc', 'lld-link'):
-              package = 'lld@22' if name == 'lld-link' else 'llvm@22'
-              src = brew_opt / package / 'bin' / name
-              if not src.exists():
-                  raise SystemExit(f'Missing UEFI toolchain binary: {src}')
-              (toolchain / name).symlink_to(src)
-          with Path(os.environ['GITHUB_ENV']).open('a') as output:
-              output.write('CLANG_BIN=' + str(toolchain) + '/\n')
-          PYTHON
+          export PATH="$TOOLS/bin:$HOME/.cargo/bin:$PATH"
+
+          if [ ! -f /usr/local/opt/openssl@3/include/openssl/evp.h ]; then
+            echo "Checking brew openssl prefix..."
+            brew --prefix openssl@3 || brew --prefix openssl || true
+            ls -la /usr/local/opt/openssl* 2>/dev/null || true
+            echo "Missing /usr/local/opt/openssl@3/include/openssl/evp.h" >&2
+            exit 1
+          fi
+
           rustup toolchain install 1.98.0 --profile minimal --component rust-src
+
+          "$UEFI_TOOLCHAIN/clang" --version
+          "$UEFI_TOOLCHAIN/lld-link" --version
+          for t in llvm-as llvm-objcopy ipsw glslangValidator bison dtc fdtget fdtput mformat mcopy cmake ninja zstd unifdef cargo; do
+            command -v "$t" >/dev/null || { echo "MISSING: $t" >&2; exit 1; }
+          done
+          bison --version | head -n 1
+          dtc --version
+          mformat --version | head -n 1
+          glslangValidator --version | head -n 2
+          ipsw version
           xcodebuild -version
           xcrun --sdk iphoneos --show-sdk-version
+          ls -la /usr/local/opt/openssl@3/include/openssl/evp.h
       - name: Identify kernel SDK cache
         id: kernel-sdk
         run: |
