@@ -601,7 +601,7 @@ lid_clamshell gClamshell = LID_CLAMSHELL_INIT;   // the keyboard thread's only
 #endif
 }  // namespace
 extern "C" void sheng_backlight_lid(bool closed) __attribute__((weak_import));   // AppleARMBacklight.cpp
-extern "C" volatile uint32_t sheng_screen_blanked __attribute__((weak_import));
+extern "C" __attribute__((weak)) volatile uint32_t sheng_screen_blanked = 0;
 extern "C" void sheng_keyboard_blank_changed(void) {
     __atomic_fetch_add(&gWake, 1u, __ATOMIC_RELEASE);
     thread_wakeup((event_t)&gWake);
