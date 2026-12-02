@@ -40,7 +40,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: macos-lab-${{ github.ref }}-${{ inputs.export_build_inputs && 'inputs' || 'images' }}
+  group: macos-lab-${{ github.ref }}-${{ inputs.export_build_inputs && 'inputs' || inputs.runner || 'macos-15' }}
   cancel-in-progress: false
 
 jobs:
@@ -129,6 +129,7 @@ jobs:
           chmod +x "$BREW_PREFIX/bin/ipsw"
           {
             echo "$HOME/.cargo/bin"
+            echo "$BREW_PREFIX/opt/rustup/bin"
             echo "$BREW_PREFIX/opt/bison/bin"
             echo "$BREW_PREFIX/opt/llvm/bin"
             echo "$BREW_PREFIX/opt/lld/bin"
@@ -146,7 +147,11 @@ jobs:
           with Path(os.environ['GITHUB_ENV']).open('a') as output:
               output.write('CLANG_BIN=' + str(toolchain) + '/\n')
           PYTHON
+          export PATH="$HOME/.cargo/bin:$BREW_PREFIX/opt/rustup/bin:$BREW_PREFIX/opt/llvm/bin:$BREW_PREFIX/opt/lld/bin:$BREW_PREFIX/opt/bison/bin:$BREW_PREFIX/bin:$PATH"
           rustup toolchain install 1.98.0 --profile minimal --component rust-src
+          command -v cargo
+          cargo +1.98.0 --version
+          command -v llvm-objcopy
           if [ ! -d "$DEVELOPER_DIR" ]; then
             found_dev=$(python3 - <<'PY'
           import glob, re
@@ -321,7 +326,7 @@ jobs:
             device/drivers/Ath12kWifi/deps
             device/.cache/firmware
       - name: Save kernel compile records
-        if: always() && steps.build-images.outcome == 'success' && steps.kernel-cache.outputs.cache-hit != 'true'
+        if: always() && steps.kernel-cache.outputs.cache-hit != 'true' && hashFiles('UniXNU/out/sheng/macos-27.3-26C5035r/sheng_macos/kernel/kernel.macho') != ''
         uses: actions/cache/save@v4
         with:
           key: ${{ steps.kernel-sdk.outputs.key }}-${{ github.run_id }}
