@@ -3,6 +3,13 @@ name: sheng macOS lab
 on:
   workflow_dispatch:
     inputs:
+      runner:
+        description: GitHub macOS runner image (macos-15 uses Xcode 26.3, macos-26 uses Xcode 26.6)
+        type: choice
+        default: macos-15
+        options:
+          - macos-15
+          - macos-26
       core_ref:
         description: UniXNU core branch or commit
         type: string
@@ -13,6 +20,10 @@ on:
         default: true
       rebuild_data_seed:
         description: Rebuild macOS Data seed (ignore cached data.dbr)
+        type: boolean
+        default: false
+      boot_only:
+        description: Upload only boot.img and manifests (~75 MiB, skips full artifact bundle)
         type: boolean
         default: false
       export_build_inputs:
@@ -39,10 +50,10 @@ jobs:
       cache_key: ${{ inputs.kernel_cache_key }}
   images:
     if: ${{ !inputs.export_build_inputs }}
-    runs-on: macos-26
+    runs-on: ${{ inputs.runner || 'macos-15' }}
     timeout-minutes: 360
     env:
-      DEVELOPER_DIR: /Applications/Xcode_26.6.app/Contents/Developer
+      DEVELOPER_DIR: ${{ (inputs.runner || 'macos-15') == 'macos-15' && '/Applications/Xcode_26.3.app/Contents/Developer' || '/Applications/Xcode_26.6.app/Contents/Developer' }}
       UNIXNU_IPSW_JOBS: 16
       HOMEBREW_NO_AUTO_UPDATE: 1
       GITHUB_TOKEN: ${{ github.token }}
@@ -127,6 +138,24 @@ jobs:
               output.write('CLANG_BIN=' + str(toolchain) + '/\n')
           PYTHON
           rustup toolchain install 1.98.0 --profile minimal --component rust-src
+          if [ ! -d "$DEVELOPER_DIR" ]; then
+            found_dev=$(python3 - <<'PY'
+          import glob, re
+          from pathlib import Path
+          cands = sorted(
+              glob.glob('/Applications/Xcode_26*.app/Contents/Developer'),
+              key=lambda p: [int(x) for x in re.findall(r'\d+', Path(p).parents[1].name)],
+          )
+          print(cands[-1] if cands else '')
+          PY
+          )
+            if [ -z "$found_dev" ] || [ ! -d "$found_dev" ]; then
+              echo "No Xcode 26 found under /Applications; installed: $(printf '%s ' /Applications/Xcode_*.app)" >&2
+              exit 1
+            fi
+            export DEVELOPER_DIR="$found_dev"
+            echo "DEVELOPER_DIR=$DEVELOPER_DIR" >> "$GITHUB_ENV"
+          fi
           xcodebuild -version
           xcrun --sdk iphoneos --show-sdk-version
       - name: Identify kernel SDK cache
@@ -211,7 +240,26 @@ jobs:
               objects += ['--object', f'{name}.vroot={ctx.tree}/build/verified-root-{name}/hashes.bin']
           subprocess.run(['./unixnu', 'build', 'userdata', '--os', 'macos-27', *objects], check=True)
           PY
+      - name: Stage boot artifacts
+        run: |
+          mkdir -p boot-artifacts
+          target=UniXNU/out/sheng/macos-27.3-26C5035r/sheng_macos
+          cp "$target/boot/boot.img" "$target/package.manifest.json" boot-artifacts/
+          for extra in \
+            "$target/tree/build/adreno-metal-plugin-macos27/trust.json" \
+            "$target/tree/build/adreno-metal-plugin-macos27/NativeAdrenoMetal.bundle/Contents/Resources/gpu-build.json"; do
+            if [ -f "$extra" ]; then
+              cp "$extra" boot-artifacts/
+            fi
+          done
+      - uses: actions/upload-artifact@v4
+        with:
+          name: sheng-boot-only
+          path: boot-artifacts/
+          compression-level: 0
+          retention-days: 1
       - name: Stage device artifacts
+        if: ${{ !inputs.boot_only || inputs.root_storage }}
         env:
           BUILD_ROOT_STORAGE: ${{ inputs.root_storage }}
         run: |
@@ -225,6 +273,7 @@ jobs:
             zstd -T0 -3 --sparse "$target/userdata/userdata-root.img" -o artifacts/userdata-root.img.zst
           fi
       - uses: actions/upload-artifact@v4
+        if: ${{ !inputs.boot_only || inputs.root_storage }}
         with:
           name: sheng-macos-27
           path: artifacts/
