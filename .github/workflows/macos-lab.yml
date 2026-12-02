@@ -149,6 +149,24 @@ jobs:
         run: |
           ./unixnu defconfig sheng_macos_defconfig -D ../device --os macos-27
           ./unixnu fetch --os macos-27
+          python3 - <<'PY'
+          import json, subprocess
+          from pathlib import Path
+          wifi = Path('../device/drivers/Ath12kWifi')
+          spec = json.loads((wifi / 'tools/source-lock.json').read_text())['freebsd']
+          dest = wifi / 'deps/freebsd'
+          if not (dest / '.git').exists():
+              dest.mkdir(parents=True, exist_ok=True)
+              subprocess.run(['git', 'init', str(dest)], check=True)
+              subprocess.run(['git', '-C', str(dest), 'remote', 'add', 'origin', spec['url']], check=True)
+              subprocess.run(['git', '-C', str(dest), 'config', 'remote.origin.promisor', 'true'], check=True)
+              subprocess.run(['git', '-C', str(dest), 'config', 'remote.origin.partialclonefilter', 'blob:none'], check=True)
+              subprocess.run(['git', '-C', str(dest), 'sparse-checkout', 'init', '--cone'], check=True)
+          head = subprocess.run(['git', '-C', str(dest), 'rev-parse', 'HEAD'], capture_output=True, text=True)
+          if head.returncode != 0 or head.stdout.strip() != spec['commit']:
+              subprocess.run(['git', '-C', str(dest), 'fetch', '--depth', '1', '--filter=blob:none', 'origin', spec['commit']], check=True)
+              subprocess.run(['git', '-C', str(dest), 'checkout', '--detach', 'FETCH_HEAD'], check=True)
+          PY
           if [ '${{ inputs.root_storage }}' = true ]; then
             python3 ../device/scripts/prepare-macos-install.py
           else
