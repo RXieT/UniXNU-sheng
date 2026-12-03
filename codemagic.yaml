@@ -4,7 +4,7 @@ workflows:
     max_build_duration: 60
     instance_type: mac_mini_m2
     environment:
-      xcode: latest
+      xcode: 26.6
       groups:
         - unixnu_secrets
       vars:
@@ -29,21 +29,7 @@ workflows:
           rm -rf ~/Library/Developer/Xcode/DerivedData/* ~/Library/Developer/CoreSimulator/Caches/* || true
 
           WORK="$(cd "$CM_BUILD_DIR/.." && pwd)"
-          found_dev=$(python3 - <<'PY'
-          import glob, re
-          from pathlib import Path
-          cands = sorted(
-              glob.glob('/Applications/Xcode_26*.app/Contents/Developer'),
-              key=lambda p: [int(x) for x in re.findall(r'\d+', Path(p).parents[1].name)],
-          )
-          print(cands[-1] if cands else '')
-          PY
-          )
-          if [ -n "$found_dev" ] && [ -d "$found_dev" ]; then
-            export DEVELOPER_DIR="$found_dev"
-          else
-            export DEVELOPER_DIR="$(xcode-select -p)"
-          fi
+          export DEVELOPER_DIR="$(xcode-select -p)"
           xcodebuild -version
           xcrun --sdk iphoneos --show-sdk-version
           macosx_sdk="$(xcrun --sdk macosx --show-sdk-path)"
@@ -139,7 +125,15 @@ workflows:
           python3 "$CM_BUILD_DIR/scripts/prepare-macos-install.py" --reuse-policies
 
           cd "$CM_BUILD_DIR"
-          scripts/package.sh --os macos-27 --uefi "$WORK/uefi-sheng"
+          if ! scripts/package.sh --os macos-27 --uefi "$WORK/uefi-sheng"; then
+            log_dir="$WORK/UniXNU/out/sheng/macos-27.3-26C5035r/sheng_macos/logs"
+            latest_log="$(ls -t "$log_dir"/*.log 2>/dev/null | head -n 1 || true)"
+            if [ -n "$latest_log" ] && [ -f "$latest_log" ]; then
+              echo "=== Tail of $latest_log ===" >&2
+              tail -n 40 "$latest_log" >&2 || true
+            fi
+            exit 1
+          fi
       - name: Stage boot-only artifacts
         script: |
           set -euo pipefail
