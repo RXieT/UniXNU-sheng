@@ -14,11 +14,11 @@ on:
       core_ref:
         description: UniXNU core branch or commit
         type: string
-        default: enhanced-sheng-macos27
+        default: enhanced-sheng-macos27-nativemetal
       root_storage:
         description: Build the userdata root image
         type: boolean
-        default: true
+        default: false
       rebuild_data_seed:
         description: Rebuild macOS Data seed (ignore cached data.dbr)
         type: boolean
@@ -26,7 +26,7 @@ on:
       boot_only:
         description: Upload only boot.img and manifests (~75 MiB, skips full artifact bundle)
         type: boolean
-        default: false
+        default: true
       export_build_inputs:
         description: Export cached XNU objects and the SDK for a local build
         type: boolean
