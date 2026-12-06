@@ -344,6 +344,7 @@ public:
         return kIOReturnOutputDropped;
     }
 #endif
+#ifndef SHENG_WIFI_TX_HOST_TEST
     IOReturn setPromiscuousMode(bool) override { return kIOReturnSuccess; }
     IOReturn setMulticastMode(bool) override { return kIOReturnSuccess; }
     IOReturn setMulticastList(IOEthernetAddress *, UInt32) override { return kIOReturnSuccess; }
