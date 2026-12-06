@@ -79,8 +79,9 @@ volatile uint32_t native_thermal_info[9];
 volatile uint32_t native_thermal_over[3];
 volatile int32_t native_thermal_now[8];
 volatile uint32_t native_thermal_lmh[3][8];
-bool sm8550_apps_smmu_lock(void) { return true; }
-void sm8550_apps_smmu_unlock(void) {}
+static bool hostSharedHeld;
+bool sm8550_apps_smmu_lock(void) { if (hostSharedHeld) return false; hostSharedHeld = true; return true; }
+void sm8550_apps_smmu_unlock(void) { hostSharedHeld = false; }
 }
 
 static uint64_t gThermalSampleNsOverride = 0;
@@ -761,6 +762,7 @@ static int memBcmCompletionTest() {
     CHECK(!applyMemBcmTier(2));
     CHECK(gSleepCalls == 10);
     CHECK(gMemBcm.inFlight && gMemBcm.inFlightCmds == 2);
+    CHECK(hostSharedHeld && !sm8550_apps_smmu_lock());
     CHECK(gMemBcm.tier == 0 && gMemBcm.sends == 0);
     CHECK(rsc[cmdEnableIdx] == 3u);
 
@@ -777,13 +779,14 @@ static int memBcmCompletionTest() {
     rsc[cmd1StatusIdx] = 1u << 16;
     reclaimMemBcmInFlight();
     CHECK(!gMemBcm.inFlight && gMemBcm.inFlightCmds == 0);
+    CHECK(!hostSharedHeld && gMemBcm.tier == 2 && gMemBcm.sends == 1);
     CHECK(rsc[cmdEnableIdx] == 0u && rsc[ctrlIdx] == 0u);
 
     // 4. Subsequent tier 2 vote completes via status + CMD_STATUS_COMPL (irq_status=0) with 0 sleeps.
     gSleepCalls = 0;
     CHECK(applyMemBcmTier(2));
     CHECK(gSleepCalls == 0);
-    CHECK(!gMemBcm.inFlight && gMemBcm.tier == 2 && gMemBcm.sends == 1);
+    CHECK(!gMemBcm.inFlight && gMemBcm.tier == 2 && gMemBcm.sends == 2);
     CHECK(gMemBcm.mc0Vote == 16381u && gMemBcm.sh0Vote == 16381u);
     CHECK(rsc[cmdEnableIdx] == 0u && rsc[ctrlIdx] == 0u);
 
@@ -793,9 +796,30 @@ static int memBcmCompletionTest() {
     rsc[cmd1StatusIdx] = 0u;
     rsc[irqStatusIdx] = 1u << kRscSharedTcs;
     CHECK(applyMemBcmTier(1));
-    CHECK(!gMemBcm.inFlight && gMemBcm.tier == 1 && gMemBcm.sends == 2);
+    CHECK(!gMemBcm.inFlight && gMemBcm.tier == 1 && gMemBcm.sends == 3);
     CHECK(gMemBcm.mc0Vote == 8191u && gMemBcm.sh0Vote == 8191u);
+    // 5b. With SM8550 ACV BCM present, tier 2 votes ACV perfmode=8 (BIT(3)) and tier 0 clears it.
+    gMemBcm.acv = {0x30000u, 1u, 1, 2, true};
+    CHECK(applyMemBcmTier(2));
+    CHECK(!gMemBcm.inFlight && gMemBcm.tier == 2 && gMemBcm.acvVote == 8u);
+    CHECK(applyMemBcmTier(0));
+    CHECK(!gMemBcm.inFlight && gMemBcm.tier == 0 && gMemBcm.acvVote == 0u);
+    gMemBcm.acv = {};
+    // 5c. Monotonic thermalCapPercent boundary checks (89999/90000/90001/92500/95000).
+    CHECK(thermalCapPercent(89999, false) == 100u);
+    CHECK(thermalCapPercent(89999, true) == 75u);
+    CHECK(thermalCapPercent(90000, false) == 75u);
+    CHECK(thermalCapPercent(90001, false) == 75u);
+    CHECK(thermalCapPercent(92500, false) == 63u);
+    CHECK(thermalCapPercent(95000, false) == 50u);
+    CHECK(thermalCapPercent(99000, false) == 50u);
+    CHECK(thermalCapPercent(90000, false) >= thermalCapPercent(90001, false));
+    CHECK(thermalCapPercent(90001, false) >= thermalCapPercent(92500, false));
+    CHECK(thermalCapPercent(92500, false) >= thermalCapPercent(95000, false));
 
+    CHECK(applyMemBcmTier(0));
+    CHECK(gMemBcm.tier == 0 && gMemBcm.mc0Vote == 0 && gMemBcm.sh0Vote == 0);
+    CHECK(!hostSharedHeld);
     gMemBcm = {};
     cleanup();
     return 0;
