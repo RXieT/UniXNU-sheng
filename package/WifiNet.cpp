@@ -42,6 +42,7 @@ extern "C" {
 #include "WifiScan.h"
 #include "WifiScanResult.h"
 #include "WifiScanPolicy.h"
+#include "WifiLink.h"
 static_assert(SHENG_WIFI_SCAN_FREQUENCIES == NW_WIFI_SCAN_FREQUENCIES_MAX, "the frequencies a scan request carries");
 
 #if defined(XNU_TARGET_OS_OSX) && XNU_TARGET_OS_OSX
@@ -87,7 +88,7 @@ enum {
   kSsid = 1, kAuthType = 2, kCipherKey = 3, kChannel = 4, kPowerSave = 5, kTxPower = 7, kRate = 8, kBssid = 9, kScanReq = 10, kScanResult = 11,
   kCardCaps = 12, kState = 13, kPhyMode = 14, kOpMode = 15, kRssi = 16, kNoise = 17, kPower = 19, kAssociate = 20, kAssociateResult = 21,
   kDisassociate = 22, kSupportedChannels = 27, kLocale = 28, kDeauth = 29, kDriverVersion = 43, kHardwareVersion = 44, kCountryCode = 51,
-  kRadioInfo = 54, kIe = 85, kScanReqMultiple = 86, kScanCacheClear = 90, kLinkChangedEventData = 102, kCurrentNetwork = 103, kChannelsInfo = 207, kHwSupportedChannels = 254,
+  kRadioInfo = 54, kMcs = 57, kIe = 85, kScanReqMultiple = 86, kScanCacheClear = 90, kLinkChangedEventData = 102, kCurrentNetwork = 103, kChannelsInfo = 207, kHwSupportedChannels = 254,
   kAbortScan = 382,
 };
 // The scan request's type field (offset 0x34): 3 asks for the results already held; the framework reads them at once, without waiting
@@ -450,11 +451,6 @@ void flush_rx() {
     gRxPendingBytes = 0;
     struct ifnet_stat_increment_param inc{}; inc.packets_in = count; inc.bytes_in = bytes;
     const uint64_t began = rx_now();
-#if SHENG_WIFI_ETHERNET
-    for (mbuf_t p = packets; p; p = mbuf_nextpkt(p)) {
-      if (void *hdr = mbuf_pkthdr_header(p)) bpf_tap_in(gIf, DLT_EN10MB, p, hdr, 14);
-    }
-#endif
     const errno_t error = ifnet_input(gIf, packets, &inc);
     gRxTime.input += rx_now() - began;
     gRxBatches++; if (count > gRxLargestBatch) gRxLargestBatch = count;
@@ -630,11 +626,10 @@ int ethernet_output(mbuf_t m) { return if_output(gIf, m); }
 #endif
 
 // ---- Apple80211 ----
-void fill_channel(channel &c, uint32_t mhz) {
+void fill_channel(channel &c, uint32_t mhz, uint8_t bw_code = NW_BW_UNKNOWN) {
   c.version = 1;
-  uint32_t ch = 0, fl = 0;
-  wifi_freq_to_channel(mhz, &ch, &fl);
-  c.channel = ch; c.flags = fl;
+  c.channel = sheng_wifi_channel_number(mhz);
+  c.flags = sheng_wifi_channel_flags(mhz, bw_code);
 }
 // The time the network was heard goes out with the record: now on the clock that counts sleep, less the age (WifiScanResult.h).
 void fill_result(scan_result &r, const nw_bss_info &b, uint32_t requestBytes, uint8_t clean_ie[1600]) {
@@ -692,7 +687,8 @@ int copy_association(const apple80211req &rq, assoc_parameters &out) {
   return error;
 }
 unsigned gResultsShown;
-// The regulatory country as the access points announce it (802.11d: the Country element, id 7, of the strongest network that has one), else "XX".
+// The regulatory country as the access points announce it (802.11d: the Country element, id 7, of the strongest network that has one),
+// falling back to the firmware/wiphy regulatory alpha2 when set, else "XX".
 void country(char cc[3], nw_bss_info &b) {
   cc[0] = 'X'; cc[1] = 'X'; cc[2] = 0; int best = -200;
   for (int i = 0, n = nw_wifi_bss_count(); i < n; ++i) {
@@ -700,6 +696,11 @@ void country(char cc[3], nw_bss_info &b) {
     for (unsigned o = 0; o + 2 <= b.ie_len && o + 2 + b.ie[o + 1] <= b.ie_len; o += 2 + b.ie[o + 1])
       if (b.ie[o] == 7 && b.ie[o + 1] >= 2 && b.ie[o + 2] >= 'A' && b.ie[o + 2] <= 'Z' && b.ie[o + 3] >= 'A' && b.ie[o + 3] <= 'Z') {
         cc[0] = static_cast<char>(b.ie[o + 2]); cc[1] = static_cast<char>(b.ie[o + 3]); best = b.signal_dbm; break; }
+  }
+  if (best == -200) {
+    char fw[3] = { 'X', 'X', 0 };
+    nw_wifi_country_get(fw);
+    if (fw[0] >= 'A' && fw[0] <= 'Z' && fw[1] >= 'A' && fw[1] <= 'Z') { cc[0] = fw[0]; cc[1] = fw[1]; }
   }
 }
 int map_state(unsigned s) { switch (s) { case NW_STA_SCANNING: return 1; case NW_STA_AUTH: return 2; case NW_STA_ASSOC: case NW_STA_KEYS: return 3; case NW_STA_UP: return 4; default: return 0; } }
@@ -827,15 +828,16 @@ int apple80211(bool set, apple80211req &rq) {
   case kAuthType: w[0] = 1; w[1] = 1; w[2] = gKeyed ? 0x10 : 0; w[3] = 0; return copy_out(rq, w, 16);   // {version, lower: open system, upper: WPA2 personal, extension}
   case kPowerSave: return answer_value(rq, 0);
   case kCardCaps: sheng_wifi_caps_fill(out.raw); return answer_bytes(rq, out.raw, SHENG_WIFI_CAPS_BYTES);   // WifiScan.h
-  case kPhyMode: w[0] = 1; w[1] = 0x1 | 0x2 | 0x4 | 0x8 | 0x10 | 0x20 | 0x40; w[2] = st.state == NW_STA_UP ? 0x8 : 0; return copy_out(rq, w, 12);
+  case kPhyMode: w[0] = 1; w[1] = SHENG_APPLE80211_SUPPORTED_MODES; w[2] = st.state == NW_STA_UP ? sheng_wifi_apple_phy_mode(st.phy_mode, st.freq_mhz) : 0; return copy_out(rq, w, 12);
   case kSsid: if (st.state < NW_STA_ASSOC) return ENOENT; return answer_bytes(rq, st.ssid, st.ssid_len);
   case kBssid: if (st.state < NW_STA_ASSOC) return ENOENT; return answer_bytes(rq, st.bssid, 6);
-  case kChannel: if (st.state < NW_STA_AUTH) return ENOENT; w[0] = 1; fill_channel(*reinterpret_cast<channel *>(out.raw + 4), st.freq_mhz); return copy_out(rq, w, 16);
+  case kChannel: if (st.state < NW_STA_AUTH) return ENOENT; w[0] = 1; fill_channel(*reinterpret_cast<channel *>(out.raw + 4), st.freq_mhz, st.bw_code); return copy_out(rq, w, 16);
   case kRssi: case kNoise: {   // {version, radios, unit (0: dBm), per chain[4], aggregate, extension per chain[4], its aggregate}
     if (type == kRssi && st.state != NW_STA_UP) return ENOENT;
     const uint32_t v = static_cast<uint32_t>(type == kRssi ? static_cast<int32_t>(st.signal_dbm) : -95);
     w[0] = 1; w[1] = 1; w[2] = 0; for (int i = 3; i < 13; i++) w[i] = v; return copy_out(rq, w, 13 * 4); }
   case kRate: return answer_value(rq, st.state == NW_STA_UP ? st.tx_rate_100kbps / 10 : 0);
+  case kMcs: return answer_value(rq, st.state == NW_STA_UP ? st.mcs : 0);
   case kTxPower: return answer_value(rq, 15);
   case kDriverVersion: case kHardwareVersion: { const char *v = type == kDriverVersion ? "nativewifi 1" : "WCN7850"; strlcpy(reinterpret_cast<char *>(out.raw), v, 256); return copy_out(rq, out.raw, 256); }
   case kCountryCode: { char cc[3]; country(cc, out.scan.bss); return answer_bytes(rq, cc, 3); }   // the two letters and a NUL (the daemon asks with a 3-byte buffer)
@@ -851,7 +853,7 @@ int apple80211(bool set, apple80211req &rq) {
       5745, 5765, 5785, 5805, 5825, 5845, 5865, 5885,
       5955, 5975, 6055, 6135, 6215, 6295, 6375, 6455, 6535, 6615, 6695, 6775, 6855, 6935, 7015, 7095
     };
-    for (uint16_t f : known) { fill_channel(*reinterpret_cast<channel *>(&out.chans.list[n]), f); out.chans.list[n].flags |= 0x80; n++; }
+    for (uint16_t f : known) { fill_channel(*reinterpret_cast<channel *>(&out.chans.list[n]), f); out.chans.list[n].flags |= SHENG_APPLE80211_C_FLAG_ACTIVE; n++; }
     out.chans.count = n; return copy_out(rq, &out.chans, sizeof out.chans); }
   case kIe: {
     if (st.state < NW_STA_ASSOC) return ENOENT;
