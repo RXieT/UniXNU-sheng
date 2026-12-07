@@ -17,12 +17,31 @@ for i in range(COUNT):
     slots.append([hex(target), hex(diversity)])
 assert not (fix.get(VT + 8 * COUNT) and fix[VT + 8 * COUNT][1] == 1)
 # Slots the native class overrides carry their signature: it is part of the mangled name the discriminator hashes. 315 and 317 are the
-# 64-bit register read and write, with the mapped base and the offset.
-SIGNATURES = {188: ('uint32_t', '', 'v'), 315: ('uint64_t', 'void *,uint32_t', 'Pvj'), 317: ('void', 'void *,uint32_t,uint64_t', 'Pvjy')}
+# 64-bit register read and write, with the mapped base and the offset; 286, 287, 289, 294 are the interrupt and doorbell slots.
+SIGNATURES = {
+    188: ('uint32_t', '', 'v'),
+    286: ('bool', 'IOFilterInterruptEventSource *', 'P28IOFilterInterruptEventSource'),
+    287: ('void', 'IOInterruptEventSource *,int', 'P22IOInterruptEventSourcei'),
+    289: ('void', 'IOInterruptEventSource *,int', 'P22IOInterruptEventSourcei'),
+    294: ('IOReturn', 'uint32_t,uint32_t', 'jj'),
+    315: ('uint64_t', 'void *,uint32_t', 'Pvj'),
+    317: ('void', 'void *,uint32_t,uint64_t', 'Pvjy'),
+}
+NAMED = {
+    286: 'isochronousFilterInterrupt',
+    287: 'isochronousInterrupt',
+    289: 'ioInterrupt',
+    294: 'ringDoorbell',
+}
 methods = {}
 for i in range(BASE, COUNT):
     want = int(slots[i][1], 16)
     returns, parameters, mangled = SIGNATURES.get(i, ('void', '', 'v'))
+    if i in NAMED:
+        name = NAMED[i]
+        assert discriminator(f'_ZN12AppleUSBXHCI{len(name)}{name}E{mangled}') == want, f'Discriminator mismatch for slot {i} ({name})'
+        methods[i] = {'name': name, 'returns': returns, 'parameters': parameters}
+        continue
     for n in range(4000000):
         name = f'opaque{i}_{n}'
         if discriminator(f'_ZN12AppleUSBXHCI{len(name)}{name}E{mangled}') == want:

@@ -1,0 +1,93 @@
+From: Allenwdk <allenwdk@users.noreply.github.com>
+Subject: [PATCH] iokit: register QcomDwc3Xhci and Apple USB ports for self power notifications
+
+Register QcomDwc3Xhci and downstream AppleUSB{20,30}{XHCI,Hub}Port services
+for their own power-state notifications in IOService::handleRegisterPowerDriver
+and trace own-power-notification delivery in driverInformPowerChange.
+
+Ported from Allenwdk/UniXNU-uke (commit d6133619,
+patches/xnu-12377/uke-usb-xhci-pm-interest.patch) and TongHuaQWQ/macOS-ForUke
+(patches/xnu/zzzzzzzzzzzzzzzzzzzzzzzzz-uke-usb-xhci-pm-interest.patch),
+rebased on top of UniXNU linux-iokit-vtable-compare.patch.
+
+diff --git a/iokit/Kernel/IOServicePM.cpp b/iokit/Kernel/IOServicePM.cpp
+index 9ce6eab..a8d18f3 100644
+--- a/iokit/Kernel/IOServicePM.cpp
++++ b/iokit/Kernel/IOServicePM.cpp
+@@ -70,6 +70,32 @@ static void tellKernelClientApplier(OSObject * object, void * arg);
+ static void tellAppClientApplier(OSObject * object, void * arg);
+ static const char * getNotificationPhaseString(uint32_t phase);
+ 
++// The sheng xHCI controller and the Apple ports under it consume their own
++// power notifications. Compare the concrete classes because arm64e thunks
++// hide the powerStateDidChangeTo override from the legacy test.
++static bool
++sheng_xhci_needs_self_power_interest(IOService *service)
++{
++	const char *name = service->getMetaClass()->getClassName();
++	if (strcmp(name, "QcomDwc3Xhci") == 0) {
++		return true;
++	}
++	if (strcmp(name, "AppleUSB20XHCIPort") != 0 &&
++	    strcmp(name, "AppleUSB30XHCIPort") != 0 &&
++	    strcmp(name, "AppleUSB20HubPort") != 0 &&
++	    strcmp(name, "AppleUSB30HubPort") != 0) {
++		return false;
++	}
++
++	// A hub port can be below other hubs in the service plane.
++	for (IOService *provider = service->getProvider(); provider; provider = provider->getProvider()) {
++		if (strcmp(provider->getMetaClass()->getClassName(), "QcomDwc3Xhci") == 0) {
++			return true;
++		}
++	}
++	return false;
++}
++
+ static uint64_t
+ computeTimeDeltaNS( const AbsoluteTime * start )
+ {
+@@ -1349,6 +1375,8 @@ IOService::handleRegisterPowerDriver( IOPMRequest * request )
+ 
+ 		root = getPlatform()->getProvider();
+ 		assert(root);
++		const bool xhciSelfInterest = this == powerDriver &&
++		    sheng_xhci_needs_self_power_interest(this);
+ #if defined(HAS_APPLE_PAC) && !__has_builtin(__builtin_load_member_function_pointer)
+ 		bool pmOverride = false;
+ 		if (root) {
+@@ -1360,9 +1388,9 @@ IOService::handleRegisterPowerDriver( IOPMRequest * request )
+ 			    (ptrauth_strip(vtRoot[0x838 / sizeof(void *)], ptrauth_key_function_pointer) !=
+ 			     ptrauth_strip(vtThis[0x838 / sizeof(void *)], ptrauth_key_function_pointer));
+ 		}
+-		if (!root || pmOverride) {
++		if (xhciSelfInterest || !root || pmOverride) {
+ #else
+-		if (!root ||
++		if (xhciSelfInterest || !root ||
+ 		    ((OSMemberFunctionCast(void (*)(void),
+ 		    root, &IOService::powerStateDidChangeTo)) !=
+ 		    ((OSMemberFunctionCast(void (*)(void),
+@@ -1376,6 +1404,10 @@ IOService::handleRegisterPowerDriver( IOPMRequest * request )
+ 				PM_LOCK();
+ 				fInterestedDrivers->appendNewInformee(powerDriver);
+ 				PM_UNLOCK();
++				if (xhciSelfInterest) {
++					IOLog("[usb otg] %s registered for own power notifications\n",
++					    getMetaClass()->getClassName());
++				}
+ 			}
+ 		}
+ 
+@@ -4402,6 +4434,11 @@ IOService::driverInformPowerChange( void )
+ 				clock_get_uptime(&informee->startTime);
+ 				result = driver->powerStateDidChangeTo(powerFlags, powerState, this);
+ 				clock_get_uptime(&end);
++				if (driver == this && sheng_xhci_needs_self_power_interest(this)) {
++					IOLog("[usb otg] %s own power notification state=%lu result=%08x\n",
++					    getMetaClass()->getClassName(), (unsigned long)powerState,
++					    (unsigned int)result);
++				}
+ 				OUR_PMLogFuncEnd(kPMLogInformDriverPostChange, (uintptr_t) this, result);
+ 			}
+ 
