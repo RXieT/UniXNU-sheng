@@ -342,7 +342,8 @@ jobs:
             device/drivers/Ath12kWifi/deps
             device/.cache/firmware
       - name: Save kernel compile records
-        if: always() && steps.kernel-cache.outputs.cache-hit != 'true' && hashFiles('UniXNU/out/sheng/macos-27.3-26C5035r/sheng_macos/kernel/kernel.macho') != ''
+        if: success() && steps.kernel-cache.outputs.cache-hit != 'true'
+        continue-on-error: true
         uses: actions/cache/save@v4
         with:
           key: ${{ steps.kernel-sdk.outputs.key }}-${{ github.run_id }}
