@@ -58,9 +58,6 @@ jobs:
       UNIXNU_IPSW_JOBS: 16
       HOMEBREW_NO_AUTO_UPDATE: 1
       GITHUB_TOKEN: ${{ github.token }}
-      UNIXNU_UNIQUE_CHIP_ID: ${{ secrets.UNIXNU_UNIQUE_CHIP_ID }}
-      UNIXNU_LAB_PASSWORD: ${{ secrets.UNIXNU_LAB_PASSWORD }}
-      UNIXNU_DATA_VOLUME_UUID: ${{ secrets.UNIXNU_DATA_VOLUME_UUID }}
     steps:
       - name: Check out device sources
         uses: actions/checkout@v4
@@ -100,7 +97,6 @@ jobs:
             UniXNU/out/sheng/macos-27.3-26C5035r/sheng_macos/tree/build/mesa-tu-macos27
             UniXNU/out/sheng/macos-27.3-26C5035r/sheng_macos/tree/build/mesa-compiler-macos27
             UniXNU/out/sheng/macos-27.3-26C5035r/sheng_macos/tree/build/native-metal-v2-work
-            UniXNU/out/sheng/macos-27.3-26C5035r/sheng_macos/runtime/data.dbr
             device/drivers/Ath12kWifi/deps
             device/.cache/firmware
       - name: Refresh pinned translator checkout
@@ -200,6 +196,9 @@ jobs:
             UniXNU/out/sheng/macos-27.3-26C5035r/sheng_macos/tree/build/xnu
       - name: Prepare installation
         working-directory: UniXNU
+        env:
+          UNIXNU_LAB_PASSWORD: ${{ secrets.UNIXNU_LAB_PASSWORD }}
+          UNIXNU_DATA_VOLUME_UUID: ${{ secrets.UNIXNU_DATA_VOLUME_UUID }}
         run: |
           ./unixnu defconfig sheng_macos_defconfig -D ../device --os macos-27
           ./unixnu fetch --os macos-27
@@ -232,6 +231,8 @@ jobs:
       - name: Build images
         id: build-images
         working-directory: device
+        env:
+          UNIXNU_UNIQUE_CHIP_ID: ${{ secrets.UNIXNU_UNIQUE_CHIP_ID }}
         run: scripts/package.sh --os macos-27 --uefi ../uefi-sheng
       - name: Publish shader inventory
         if: always()
@@ -262,7 +263,15 @@ jobs:
         run: |
           mkdir -p boot-artifacts
           target=UniXNU/out/sheng/macos-27.3-26C5035r/sheng_macos
-          cp "$target/boot/boot.img" "$target/package.manifest.json" boot-artifacts/
+          cp "$target/boot/boot.img" boot-artifacts/
+          python3 - "$target/package.manifest.json" boot-artifacts/package.manifest.json <<'PY'
+          import json, sys
+          from pathlib import Path
+          manifest = json.loads(Path(sys.argv[1]).read_text())
+          if isinstance(manifest.get('runtime'), dict) and 'data_volume_uuid' in manifest['runtime']:
+              manifest['runtime']['data_volume_uuid'] = 'REDACTED'
+          Path(sys.argv[2]).write_text(json.dumps(manifest, indent=2, sort_keys=True) + '\n')
+          PY
           for extra in \
             "$target/tree/build/adreno-metal-plugin-macos27/trust.json" \
             "$target/tree/build/adreno-metal-plugin-macos27/NativeAdrenoMetal.bundle/Contents/Resources/gpu-build.json"; do
@@ -283,8 +292,15 @@ jobs:
         run: |
           mkdir artifacts
           target=UniXNU/out/sheng/macos-27.3-26C5035r/sheng_macos
-          cp "$target/boot/boot.img" "$target/payload/payload.img" "$target/kernel/kernel.macho" "$target/package.manifest.json" artifacts/
-          cp "$target/runtime/data.dbr" artifacts/
+          cp "$target/boot/boot.img" "$target/payload/payload.img" "$target/kernel/kernel.macho" artifacts/
+          python3 - "$target/package.manifest.json" artifacts/package.manifest.json <<'PY'
+          import json, sys
+          from pathlib import Path
+          manifest = json.loads(Path(sys.argv[1]).read_text())
+          if isinstance(manifest.get('runtime'), dict) and 'data_volume_uuid' in manifest['runtime']:
+              manifest['runtime']['data_volume_uuid'] = 'REDACTED'
+          Path(sys.argv[2]).write_text(json.dumps(manifest, indent=2, sort_keys=True) + '\n')
+          PY
           cp "$target/tree/build/prime-list.txt" "$target/tree/build/prime-list.json" artifacts/
           if [ "$BUILD_ROOT_STORAGE" = true ]; then
             cp "$target/userdata/userdata-root.json" artifacts/
@@ -323,7 +339,6 @@ jobs:
             UniXNU/out/sheng/macos-27.3-26C5035r/sheng_macos/tree/build/mesa-tu-macos27
             UniXNU/out/sheng/macos-27.3-26C5035r/sheng_macos/tree/build/mesa-compiler-macos27
             UniXNU/out/sheng/macos-27.3-26C5035r/sheng_macos/tree/build/native-metal-v2-work
-            UniXNU/out/sheng/macos-27.3-26C5035r/sheng_macos/runtime/data.dbr
             device/drivers/Ath12kWifi/deps
             device/.cache/firmware
       - name: Save kernel compile records

@@ -95,7 +95,6 @@ jobs:
         with:
           path: |
             UniXNU/out/sheng/ipados-27.0.1-24A446/sheng_ipados27/runtime/data.dbr
-            UniXNU/out/sheng/ipados-27.0.1-24A446/sheng_ipados27/runtime/inputs.json
           key: ${{ steps.seed-key.outputs.key }}-${{ inputs.os }}
       - name: prepare preserved Data seed
         if: inputs.os == '27'
@@ -140,17 +139,18 @@ jobs:
         with:
           path: |
             UniXNU/out/sheng/ipados-27.0.1-24A446/sheng_ipados27/runtime/data.dbr
-            UniXNU/out/sheng/ipados-27.0.1-24A446/sheng_ipados27/runtime/inputs.json
           key: ${{ steps.seed-key.outputs.key }}-${{ inputs.os }}
-      - name: installation seed backup
-        if: always() && inputs.os == '27' && hashFiles('UniXNU/out/sheng/ipados-27.0.1-24A446/sheng_ipados27/runtime/data.dbr') != ''
-        uses: actions/upload-artifact@v4
-        with:
-          name: installation-seed-${{ inputs.os }}
-          retention-days: 1
-          path: |
-            UniXNU/out/sheng/*/*/runtime/data.dbr
-            UniXNU/out/sheng/*/*/runtime/inputs.json
+      - name: redact manifest
+        run: |
+          python3 - <<'PY'
+          import json
+          from pathlib import Path
+          for path in Path('UniXNU/out/sheng').glob('*/*/package.manifest.json'):
+              manifest = json.loads(path.read_text())
+              if isinstance(manifest.get('runtime'), dict) and 'data_volume_uuid' in manifest['runtime']:
+                  manifest['runtime']['data_volume_uuid'] = 'REDACTED'
+              path.write_text(json.dumps(manifest, indent=2, sort_keys=True) + '\n')
+          PY
       - name: images
         uses: actions/upload-artifact@v4
         with:
