@@ -37,11 +37,18 @@ extern "C" {
 
 extern "C" {
 volatile int32_t sheng_battery_ac_connected = -1;
-// Weak default so standalone builds work with kern.unixnu_charge_limit while allowing a central policy controller to override.
+// Weak defaults so static kernel link succeeds standalone while allowing a central policy controller to override.
 volatile uint32_t sheng_charge_limit_pct __attribute__((weak)) = 0u;
-extern volatile uint32_t sheng_pm_settings_mask __attribute__((weak_import));
-extern volatile uint32_t native_legacy_panel_off __attribute__((weak_import));
-extern void sheng_power_policy_set_ac(int connected) __attribute__((weak_import));
+volatile uint32_t sheng_pm_settings_mask __attribute__((weak)) = 1u << 2;
+volatile uint32_t native_legacy_panel_off __attribute__((weak)) = 0u;
+void sheng_power_policy_set_ac(int connected) __attribute__((weak));
+void sheng_power_policy_set_ac(int connected) {
+    constexpr uint32_t kAcBit = 1u << 16;
+    if (connected)
+        __atomic_fetch_or(&sheng_pm_settings_mask, kAcBit, __ATOMIC_RELEASE);
+    else
+        __atomic_fetch_and(&sheng_pm_settings_mask, ~kAcBit, __ATOMIC_RELEASE);
+}
 }
 
 extern "C" void qcom_dwc3_vbus(int) __attribute__((weak_import));
@@ -83,7 +90,7 @@ inline uint32_t readChargeLimitPct() {
 #if defined(XNU_TARGET_OS_OSX) && XNU_TARGET_OS_OSX
 constexpr uint32_t kPmBitWakeOnAc = 1u << 2;
 inline bool wakeOnAcEnabled() {
-    return &sheng_pm_settings_mask ? ((__atomic_load_n(&sheng_pm_settings_mask, __ATOMIC_ACQUIRE) & kPmBitWakeOnAc) != 0u) : true;
+    return (__atomic_load_n(&sheng_pm_settings_mask, __ATOMIC_ACQUIRE) & kPmBitWakeOnAc) != 0u;
 }
 #endif
 // The keyboard thread only writes atomics. This service and its event source live for the platform lifetime.
@@ -384,14 +391,8 @@ class ShengBattery : public IOPMPowerSource {
             // macOS powerd reads AppleRawExternalConnected to decide whether displayed capacity may rise while charging.
             flag("AppleRawExternalConnected", s.external);
             __atomic_store_n(&sheng_battery_ac_connected, s.external ? 1 : 0, __ATOMIC_RELEASE);
-            if (sheng_power_policy_set_ac) {
-                sheng_power_policy_set_ac(s.external ? 1 : 0);
-            } else if (&sheng_pm_settings_mask) {
-                if (s.external)
-                    __atomic_fetch_or(&sheng_pm_settings_mask, kPmBitAcConnected, __ATOMIC_RELEASE);
-                else
-                    __atomic_fetch_and(&sheng_pm_settings_mask, ~kPmBitAcConnected, __ATOMIC_RELEASE);
-            }
+            sheng_power_policy_set_ac(s.external ? 1 : 0);
+            (void)kPmBitAcConnected;
         }
         if (s.external_known && s.status_known && !acPendingDrop) {
             setIsCharging(s.charging);
@@ -512,8 +513,7 @@ class ShengBattery : public IOPMPowerSource {
         // so the battery's shorter display sleep does not dim a display whose cable the user just moved.
         if (change != BmPowerSame) {
             const int wakeOnAc = wakeOnAcEnabled() ? 1 : 0;
-            const int panelOff = (&native_legacy_panel_off &&
-                                  __atomic_load_n(&native_legacy_panel_off, __ATOMIC_ACQUIRE) != 0) ? 1 : 0;
+            const int panelOff = (__atomic_load_n(&native_legacy_panel_off, __ATOMIC_ACQUIRE) != 0) ? 1 : 0;
             if (sheng_battmgr_should_request_user_active(change, wakeOnAc, panelOff)) {
                 if (IOPMrootDomain *root = IOService::getPMRootDomain())
                     root->requestUserActive(this, change == BmPowerConnected ? "sheng power connected" : "sheng power disconnected");

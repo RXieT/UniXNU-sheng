@@ -196,7 +196,7 @@ SYSCTL_PROC(_kern, OID_AUTO, unixnu_cpufreq_lut, CTLTYPE_OPAQUE | CTLFLAG_RD | C
 
 extern volatile int32_t native_mic_stats[16] __attribute__((weak_import));
 extern volatile int32_t native_mic_capture[8] __attribute__((weak_import));
-extern volatile uint32_t native_mic_capture_dbg[8] __attribute__((weak_import));
+__attribute__((weak)) volatile uint32_t native_mic_capture_dbg[8] = {0};
 extern volatile int32_t native_audio_stats[16] __attribute__((weak_import));
 static int unixnu_mic_diag SYSCTL_HANDLER_ARGS {
 #pragma unused(oidp, arg1, arg2)
@@ -204,7 +204,7 @@ static int unixnu_mic_diag SYSCTL_HANDLER_ARGS {
   char text[512];
   const volatile int32_t *m = native_mic_stats;
   const volatile int32_t *c = &native_mic_capture ? native_mic_capture : NULL;
-  const volatile uint32_t *d = &native_mic_capture_dbg ? native_mic_capture_dbg : NULL;
+  const volatile uint32_t *d = native_mic_capture_dbg;
   const int32_t dsp_status = &native_audio_stats ? native_audio_stats[1] : 0;
   const int n = snprintf(text, sizeof text,
                          "mic: st=%d prm=%x rail=%d swr=%x link=%x slaves=%x id=%x/%x scp=%x rdto=%d ms=%d dsp=%d\n"
