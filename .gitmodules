@@ -18,4 +18,4 @@
 	url = https://github.com/UniXNU/QcaBluetooth.git
 [submodule "drivers/QcomDwc3"]
 	path = drivers/QcomDwc3
-	url = https://github.com/UniXNU/QcomDwc3.git
+	url = https://github.com/RXieT/QcomDwc3.git

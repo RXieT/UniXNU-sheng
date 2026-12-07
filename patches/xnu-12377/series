@@ -25,3 +25,5 @@ sheng-headless-startup-checkpoints.patch
 sheng-startup-failure-log.patch
 sheng-process-exit-log.patch
 sheng-platform-sleep.patch
+sheng-usb-xhci-pm-interest.patch
+sheng-usb-enumeration-power.patch
