@@ -47,28 +47,18 @@ index 9ce6eab..a8d18f3 100644
  static uint64_t
  computeTimeDeltaNS( const AbsoluteTime * start )
  {
-@@ -1349,6 +1375,8 @@ IOService::handleRegisterPowerDriver( IOPMRequest * request )
+@@ -1349,7 +1375,9 @@ IOService::handleRegisterPowerDriver( IOPMRequest * request )
  
  		root = getPlatform()->getProvider();
  		assert(root);
+-		if (!root ||
 +		const bool xhciSelfInterest = this == powerDriver &&
 +		    sheng_xhci_needs_self_power_interest(this);
- #if defined(HAS_APPLE_PAC) && !__has_builtin(__builtin_load_member_function_pointer)
- 		bool pmOverride = false;
- 		if (root) {
-@@ -1360,9 +1388,9 @@ IOService::handleRegisterPowerDriver( IOPMRequest * request )
- 			    (ptrauth_strip(vtRoot[0x838 / sizeof(void *)], ptrauth_key_function_pointer) !=
- 			     ptrauth_strip(vtThis[0x838 / sizeof(void *)], ptrauth_key_function_pointer));
- 		}
--		if (!root || pmOverride) {
-+		if (xhciSelfInterest || !root || pmOverride) {
- #else
--		if (!root ||
 +		if (xhciSelfInterest || !root ||
  		    ((OSMemberFunctionCast(void (*)(void),
  		    root, &IOService::powerStateDidChangeTo)) !=
  		    ((OSMemberFunctionCast(void (*)(void),
-@@ -1376,6 +1404,10 @@ IOService::handleRegisterPowerDriver( IOPMRequest * request )
+@@ -1362,6 +1390,10 @@ IOService::handleRegisterPowerDriver( IOPMRequest * request )
  				PM_LOCK();
  				fInterestedDrivers->appendNewInformee(powerDriver);
  				PM_UNLOCK();
