@@ -1,0 +1,204 @@
+workflows:
+  sheng-macos27-nativemetal:
+    name: sheng macOS 27.3 NativeMetal V2 (boot-only)
+    max_build_duration: 120
+    instance_type: mac_mini_m2
+    environment:
+      xcode: 26.6
+      groups:
+        - unixnu_secrets
+      vars:
+        CORE_REPO: https://github.com/RXieT/UniXNU.git
+        CORE_REF: clean-sheng-macos27-nativemetal
+        UEFI_REPO: https://github.com/UniXNU/uefi-sheng.git
+        UEFI_REF: 4e782bdcb040f3e5b1754b7f11f28a75e1a98871
+        UNIXNU_LAB_PASSWORD: password
+        UNIXNU_IPSW_JOBS: "16"
+        HOMEBREW_NO_AUTO_UPDATE: "1"
+    cache:
+      cache_paths:
+        - $HOME/.cargo/registry
+        - $HOME/.cargo/git
+        - $CM_BUILD_DIR/.cache/firmware
+        - $CM_BUILD_DIR/drivers/Ath12kWifi/deps
+        - $CM_BUILD_DIR/../UniXNU/out/feeds
+        - $CM_BUILD_DIR/../UniXNU/out/sheng/macos-27.3-26C5035r/sheng_macos/tree/.cache/mesa-compiler-src
+        - $CM_BUILD_DIR/../UniXNU/out/sheng/macos-27.3-26C5035r/sheng_macos/tree/build/mesa-compiler-macos27
+        - $CM_BUILD_DIR/../UniXNU/out/sheng/macos-27.3-26C5035r/sheng_macos/tree/build/native-metal-v2-work
+    scripts:
+      - name: Check environment, secrets, Xcode, and disk space
+        script: |
+          set -euo pipefail
+          uname -m
+          df -h
+          ls -d /Applications/Xcode*.app || true
+          sudo -n true
+
+          if [ -z "${UNIXNU_UNIQUE_CHIP_ID:-}" ] || [ -z "${UNIXNU_DATA_VOLUME_UUID:-}" ]; then
+            echo "ERROR: UNIXNU_UNIQUE_CHIP_ID and UNIXNU_DATA_VOLUME_UUID must be set in Codemagic group 'unixnu_secrets'" >&2
+            echo "Refusing to build with random identity/UUID to protect existing macOS 27.3 Data partition." >&2
+            exit 1
+          fi
+
+          rm -rf ~/Library/Developer/Xcode/DerivedData/* ~/Library/Developer/CoreSimulator/Caches/* || true
+
+          WORK="$(cd "$CM_BUILD_DIR/.." && pwd)"
+          export DEVELOPER_DIR="$(xcode-select -p)"
+          xcodebuild -version
+          xcrun --sdk iphoneos --show-sdk-version
+          macosx_sdk="$(xcrun --sdk macosx --show-sdk-path)"
+          test -f "$macosx_sdk/System/Library/PrivateFrameworks/IOGPU.framework/IOGPU.tbd"
+
+          cat > "$WORK/cm-env.sh" <<EOF
+          export WORK="$WORK"
+          export DEVELOPER_DIR="$DEVELOPER_DIR"
+          EOF
+
+      - name: Check out device submodules, core, and UEFI firmware
+        script: |
+          set -euo pipefail
+          WORK="$(cd "$CM_BUILD_DIR/.." && pwd)"
+          . "$WORK/cm-env.sh"
+
+          git -C "$CM_BUILD_DIR" submodule sync --recursive
+          git -C "$CM_BUILD_DIR" submodule update --init --recursive
+
+          # Preserve cached out/ directories when refreshing core checkout
+          CACHE_BACKUP="$WORK/unixnu-out-backup"
+          rm -rf "$CACHE_BACKUP"
+          if [ -d "$WORK/UniXNU/out" ]; then
+            mv "$WORK/UniXNU/out" "$CACHE_BACKUP"
+          fi
+          rm -rf "$WORK/UniXNU"
+          git clone --depth 1 --branch "$CORE_REF" "$CORE_REPO" "$WORK/UniXNU"
+          git -C "$WORK/UniXNU" submodule sync --recursive
+          git -C "$WORK/UniXNU" submodule update --init --recursive
+          if [ -d "$CACHE_BACKUP" ]; then
+            mv "$CACHE_BACKUP" "$WORK/UniXNU/out"
+          fi
+
+          rm -rf "$WORK/uefi-sheng"
+          git clone --depth 1 "$UEFI_REPO" "$WORK/uefi-sheng"
+          git -C "$WORK/uefi-sheng" fetch --depth 1 origin "$UEFI_REF"
+          git -C "$WORK/uefi-sheng" checkout --detach "$UEFI_REF"
+
+      - name: Install build tools and Rust 1.98.0
+        script: |
+          set -euo pipefail
+          WORK="$(cd "$CM_BUILD_DIR/.." && pwd)"
+          . "$WORK/cm-env.sh"
+
+          BREW_PREFIX="$(brew --prefix)"
+          brew install python@3.14 dtc llvm lld llvm@22 lld@22 cmake mtools ninja glslang shaderc spirv-tools bison pkgconf rustup unifdef openssl@3 zstd
+
+          ARCH="$(uname -m)"
+          curl -fsSL "https://github.com/blacktop/ipsw/releases/download/v3.1.757/ipsw_3.1.757_macOS_${ARCH}.tar.gz" | tar -xzf - -C "$BREW_PREFIX/bin" ipsw
+          chmod +x "$BREW_PREFIX/bin/ipsw"
+
+          mkdir -p "$WORK/py-shim"
+          ln -sf "$BREW_PREFIX/opt/python@3.14/bin/python3.14" "$WORK/py-shim/python3"
+
+          toolchain="$WORK/uefi-toolchain"
+          rm -rf "$toolchain"
+          mkdir -p "$toolchain"
+          for name in clang llvm-lib llvm-rc lld-link; do
+            pkg=llvm@22
+            if [ "$name" = lld-link ]; then
+              pkg=lld@22
+            fi
+            ln -sf "$BREW_PREFIX/opt/$pkg/bin/$name" "$toolchain/$name"
+          done
+
+          cat >> "$WORK/cm-env.sh" <<EOF
+          export PATH="$WORK/py-shim:\$HOME/.cargo/bin:$BREW_PREFIX/opt/rustup/bin:$BREW_PREFIX/opt/bison/bin:$BREW_PREFIX/opt/llvm/bin:$BREW_PREFIX/opt/lld/bin:$BREW_PREFIX/bin:\$PATH"
+          export CLANG_BIN="$toolchain/"
+          EOF
+          . "$WORK/cm-env.sh"
+
+          rustup toolchain install 1.98.0 --profile minimal --component rust-src
+          python3 --version
+          command -v cargo
+          cargo +1.98.0 --version
+          command -v llvm-objcopy
+          command -v ipsw
+
+      - name: Prepare installation and build NativeMetal V2 boot.img
+        script: |
+          set -euo pipefail
+          WORK="$(cd "$CM_BUILD_DIR/.." && pwd)"
+          . "$WORK/cm-env.sh"
+
+          cd "$WORK/UniXNU"
+          ./unixnu defconfig sheng_macos_defconfig -D "$CM_BUILD_DIR" --os macos-27
+          ./unixnu fetch --os macos-27
+
+          python3 - "$CM_BUILD_DIR" <<'PY'
+          import json, subprocess, sys
+          from pathlib import Path
+          wifi = Path(sys.argv[1]) / 'drivers/Ath12kWifi'
+          spec = json.loads((wifi / 'tools/source-lock.json').read_text())['freebsd']
+          dest = wifi / 'deps/freebsd'
+          if not (dest / '.git').exists():
+              dest.mkdir(parents=True, exist_ok=True)
+              subprocess.run(['git', 'init', str(dest)], check=True)
+              subprocess.run(['git', '-C', str(dest), 'remote', 'add', 'origin', spec['url']], check=True)
+              subprocess.run(['git', '-C', str(dest), 'config', 'remote.origin.promisor', 'true'], check=True)
+              subprocess.run(['git', '-C', str(dest), 'config', 'remote.origin.partialclonefilter', 'blob:none'], check=True)
+              subprocess.run(['git', '-C', str(dest), 'sparse-checkout', 'init', '--cone'], check=True)
+          head = subprocess.run(['git', '-C', str(dest), 'rev-parse', 'HEAD'], capture_output=True, text=True)
+          if head.returncode != 0 or head.stdout.strip() != spec['commit']:
+              subprocess.run(['git', '-C', str(dest), 'fetch', '--depth', '1', '--filter=blob:none', 'origin', spec['commit']], check=True)
+              subprocess.run(['git', '-C', str(dest), 'checkout', '--detach', 'FETCH_HEAD'], check=True)
+          PY
+
+          # Always regenerate data.dbr cleanly using fixed UNIXNU_DATA_VOLUME_UUID & UNIXNU_LAB_PASSWORD
+          rm -f "$WORK/UniXNU/out/sheng/macos-27.3-26C5035r/sheng_macos/runtime/data.dbr"
+          python3 "$CM_BUILD_DIR/scripts/prepare-macos-install.py" --reuse-policies
+
+          cd "$CM_BUILD_DIR"
+          if ! scripts/package.sh --os macos-27 --uefi "$WORK/uefi-sheng"; then
+            log_dir="$WORK/UniXNU/out/sheng/macos-27.3-26C5035r/sheng_macos/logs"
+            mkdir -p "$CM_BUILD_DIR/boot-artifacts/logs"
+            cp "$log_dir"/*.log "$CM_BUILD_DIR/boot-artifacts/logs/" 2>/dev/null || true
+            latest_log="$(ls -t "$log_dir"/*.log 2>/dev/null | head -n 1 || true)"
+            if [ -n "$latest_log" ] && [ -f "$latest_log" ]; then
+              echo "=== Tail of $latest_log ===" >&2
+              tail -n 60 "$latest_log" >&2 || true
+            fi
+            exit 1
+          fi
+
+      - name: Stage boot-only artifacts (with UUID redaction)
+        script: |
+          set -euo pipefail
+          WORK="$(cd "$CM_BUILD_DIR/.." && pwd)"
+          target="$WORK/UniXNU/out/sheng/macos-27.3-26C5035r/sheng_macos"
+          rm -rf "$CM_BUILD_DIR/boot-artifacts"
+          mkdir -p "$CM_BUILD_DIR/boot-artifacts"
+          cp "$target/boot/boot.img" "$CM_BUILD_DIR/boot-artifacts/"
+
+          python3 - "$target/package.manifest.json" "$CM_BUILD_DIR/boot-artifacts/package.manifest.json" <<'PY'
+          import json, sys
+          from pathlib import Path
+          manifest = json.loads(Path(sys.argv[1]).read_text())
+          if isinstance(manifest.get('runtime'), dict) and 'data_volume_uuid' in manifest['runtime']:
+              manifest['runtime']['data_volume_uuid'] = 'REDACTED'
+          Path(sys.argv[2]).write_text(json.dumps(manifest, indent=2, sort_keys=True) + '\n')
+          PY
+
+          for extra in \
+            "$target/tree/build/adreno-metal-plugin-macos27/trust.json" \
+            "$target/tree/build/adreno-metal-plugin-macos27/NativeAdrenoMetal.bundle/Contents/Resources/gpu-build.json"; do
+            if [ -f "$extra" ]; then
+              cp "$extra" "$CM_BUILD_DIR/boot-artifacts/"
+            fi
+          done
+          shasum -a 256 "$CM_BUILD_DIR/boot-artifacts/boot.img"
+          ls -lh "$CM_BUILD_DIR/boot-artifacts/"
+
+    artifacts:
+      - boot-artifacts/boot.img
+      - boot-artifacts/package.manifest.json
+      - boot-artifacts/trust.json
+      - boot-artifacts/gpu-build.json
+      - boot-artifacts/logs/*.log
