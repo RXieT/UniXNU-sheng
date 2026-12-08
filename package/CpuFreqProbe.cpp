@@ -726,14 +726,14 @@ void governorThread(void *, wait_result_t) {
     uint64_t fullVote[3] = {}, fullState[3] = {};   // sums of MHz over the windows counted in full
     uint32_t memTier = 0;
     uint64_t memDownNs = 0;
-    bool fastPoll = false;
+    bool fastPoll = false, idlePoll = false;
     ShengThermalBoostSnapshot lastValidTsnap = {};
     bool haveLastValidTsnap = false;
     uint64_t d1ClipHoldNs = 0, d1ActiveHoldNs = 0;
     sheng_gold_shed_state goldShedSt = {};
     uint32_t curRecMask = SHENG_CPU_MASK_ALL;
     for (;;) {
-        IOSleep(fastPoll ? 8 : 16);
+        IOSleep(fastPoll ? 8 : (idlePoll ? 40 : 16));
         const uint64_t t = mach_absolute_time(), dt = t - lastT;
         lastT = t;
         if (!dt) continue;
@@ -883,7 +883,7 @@ void governorThread(void *, wait_result_t) {
                 while (want + 1 < l.count && (uint64_t)l.khz[want] * 100 < (uint64_t)l.khz[nonTurboMax] * floorPct) ++want;
             }
             if (d > 0) {
-                quietNs[d] = busy[d] < 100 ? quietNs[d] + ns : 0;
+                quietNs[d] = busy[d] < 200 ? quietNs[d] + ns : 0;
                 if (boost) want = nonTurboMax;
                 else if (quietNs[d] < 192000000ull)
                     while (want + 1 < l.count && l.khz[want] * 2 < l.khz[nonTurboMax]) ++want;
@@ -984,6 +984,8 @@ void governorThread(void *, wait_result_t) {
             __atomic_store_n(&gAppliedRecMask, curRecMask, __ATOMIC_RELEASE);
         }
         fastPoll = framing || boost || busy[1] >= 350 || busy[2] >= 350;
+        idlePoll = !fastPoll && busy[0] < 200 &&
+                   quietNs[1] >= 192000000ull && quietNs[2] >= 192000000ull;
         if (gMemBcm.ready) {
             reclaimMemBcmInFlight();
             memTier = gMemBcm.tier;
