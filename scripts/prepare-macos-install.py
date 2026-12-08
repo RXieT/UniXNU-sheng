@@ -38,11 +38,14 @@ def main():
         password = os.environ.get('UNIXNU_LAB_PASSWORD', '')
         if not password or '\0' in password:
             raise SystemExit('Set UNIXNU_LAB_PASSWORD to create the macOS administrator account')
-        subprocess.run(['sudo', sys.executable, str(ROOT / 'scripts/make-macos-data-seed.py'),
-                        str(source.disk_image('OS')), str(seed), '--gib',
-                        str(ctx.board['payload']['runtime']['data_gib']), '--skip-setup',
-                        '--user-stdin', '--auto-login'],
-                       input=json.dumps({'name': 'unixnu', 'password': password}).encode(), check=True)
+        volume_uuid = os.environ.get('UNIXNU_DATA_VOLUME_UUID', '').strip()
+        seed_cmd = ['sudo', sys.executable, str(ROOT / 'scripts/make-macos-data-seed.py'),
+                    str(source.disk_image('OS')), str(seed), '--gib',
+                    str(ctx.board['payload']['runtime']['data_gib']), '--skip-setup',
+                    '--user-stdin', '--auto-login']
+        if volume_uuid:
+            seed_cmd += ['--volume-uuid', volume_uuid]
+        subprocess.run(seed_cmd, input=json.dumps({'name': 'unixnu', 'password': password}).encode(), check=True)
         subprocess.run(['sudo', 'chown', str(os.getuid()), str(seed)], check=True)
     policies = ctx.device / 'scripts/policies' / ctx.work.parent.name
     if args.reuse_policies:
