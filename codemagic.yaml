@@ -25,6 +25,7 @@ workflows:
         - $CM_BUILD_DIR/../UniXNU/out/sheng/macos-27.3-26C5035r/sheng_macos/tree/.cache/mesa-compiler-src
         - $CM_BUILD_DIR/../UniXNU/out/sheng/macos-27.3-26C5035r/sheng_macos/tree/build/mesa-compiler-macos27
         - $CM_BUILD_DIR/../UniXNU/out/sheng/macos-27.3-26C5035r/sheng_macos/tree/build/native-metal-v2-work
+        - $CM_BUILD_DIR/../UniXNU/out/sheng/macos-27.3-26C5035r/sheng_macos/runtime/data.dbr
     scripts:
       - name: Check environment, secrets, Xcode, and disk space
         script: |
@@ -151,9 +152,16 @@ workflows:
               subprocess.run(['git', '-C', str(dest), 'checkout', '--detach', 'FETCH_HEAD'], check=True)
           PY
 
-          # Always regenerate data.dbr cleanly using fixed UNIXNU_DATA_VOLUME_UUID & UNIXNU_LAB_PASSWORD
-          rm -f "$WORK/UniXNU/out/sheng/macos-27.3-26C5035r/sheng_macos/runtime/data.dbr"
+          # Preserve existing data.dbr across builds so NativeRamBlock's UFS SHNGDATA overlay (which pins the exact seed SHA-256)
+          # resumes without requiring a macOS Data reset. Set REBUILD_DATA_SEED=1 only when intentionally starting a new installation.
+          SEED_PATH="$WORK/UniXNU/out/sheng/macos-27.3-26C5035r/sheng_macos/runtime/data.dbr"
+          if [ "${REBUILD_DATA_SEED:-0}" = 1 ]; then
+            rm -f "$SEED_PATH" "${SEED_PATH%/*}/inputs.json"
+          elif [ -f "$SEED_PATH" ]; then
+            echo "Reusing cached data.dbr: $(shasum -a 256 "$SEED_PATH")"
+          fi
           python3 "$CM_BUILD_DIR/scripts/prepare-macos-install.py" --reuse-policies
+          echo "Active data.dbr: $(shasum -a 256 "$SEED_PATH")"
 
           cd "$CM_BUILD_DIR"
           if ! scripts/package.sh --os macos-27 --uefi "$WORK/uefi-sheng"; then

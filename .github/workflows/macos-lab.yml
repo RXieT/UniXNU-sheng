@@ -23,6 +23,14 @@ on:
         description: Rebuild macOS Data seed (ignore cached data.dbr)
         type: boolean
         default: false
+      data_seed_url:
+        description: Optional HTTPS URL to a preserved data.dbr (reuses existing macOS Data overlay without reset)
+        type: string
+        default: ''
+      data_seed_sha256:
+        description: Expected 64-hex SHA-256 of data_seed_url
+        type: string
+        default: ''
       boot_only:
         description: Upload only boot.img and manifests (~75 MiB, skips full artifact bundle)
         type: boolean
@@ -194,11 +202,36 @@ jobs:
             UniXNU/out/sheng/macos-27.3-26C5035r/sheng_macos/tree/.cache/xnu-work
             UniXNU/out/sheng/macos-27.3-26C5035r/sheng_macos/tree/.cache/fakeroot
             UniXNU/out/sheng/macos-27.3-26C5035r/sheng_macos/tree/build/xnu
+      - name: Identify preserved Data seed cache
+        id: data-seed-key
+        env:
+          DATA_UUID: ${{ secrets.UNIXNU_DATA_VOLUME_UUID }}
+          CHIP_ID: ${{ secrets.UNIXNU_UNIQUE_CHIP_ID }}
+        run: |
+          python3 - <<'PYTHON'
+          import hashlib, os
+          from pathlib import Path
+          material = (os.environ.get('DATA_UUID', '').strip() or os.environ.get('CHIP_ID', '').strip() or 'default').encode()
+          key = 'sheng-macos27-data-seed-v1-' + hashlib.sha256(material).hexdigest()[:16]
+          with Path(os.environ['GITHUB_OUTPUT']).open('a') as output:
+              output.write('prefix=' + key + '\n')
+          PYTHON
+      - name: Restore preserved macOS Data seed
+        id: data-seed-cache
+        uses: actions/cache/restore@v4
+        with:
+          key: ${{ steps.data-seed-key.outputs.prefix }}-${{ github.run_id }}
+          restore-keys: ${{ steps.data-seed-key.outputs.prefix }}-
+          path: |
+            UniXNU/out/sheng/macos-27.3-26C5035r/sheng_macos/runtime/data.dbr
       - name: Prepare installation
         working-directory: UniXNU
         env:
           UNIXNU_LAB_PASSWORD: password
           UNIXNU_DATA_VOLUME_UUID: ${{ secrets.UNIXNU_DATA_VOLUME_UUID }}
+          DATA_SEED_URL: ${{ inputs.data_seed_url }}
+          DATA_SEED_SHA256: ${{ inputs.data_seed_sha256 }}
+          REBUILD_DATA_SEED: ${{ inputs.rebuild_data_seed }}
         run: |
           ./unixnu defconfig sheng_macos_defconfig -D ../device --os macos-27
           ./unixnu fetch --os macos-27
@@ -220,14 +253,53 @@ jobs:
               subprocess.run(['git', '-C', str(dest), 'fetch', '--depth', '1', '--filter=blob:none', 'origin', spec['commit']], check=True)
               subprocess.run(['git', '-C', str(dest), 'checkout', '--detach', 'FETCH_HEAD'], check=True)
           PY
-          if [ '${{ inputs.rebuild_data_seed }}' = true ]; then
-            rm -f out/sheng/macos-27.3-26C5035r/sheng_macos/runtime/data.dbr
-          fi
+          python3 - <<'PY'
+          import hashlib, os, urllib.request
+          from pathlib import Path
+          seed = Path('out/sheng/macos-27.3-26C5035r/sheng_macos/runtime/data.dbr')
+          inputs_json = seed.with_name('inputs.json')
+          url = os.environ.get('DATA_SEED_URL', '').strip()
+          digest = os.environ.get('DATA_SEED_SHA256', '').strip().lower()
+          rebuild = os.environ.get('REBUILD_DATA_SEED', 'false') == 'true'
+          if url:
+              print('::add-mask::' + url)
+              if not url.startswith('https://') or len(digest) != 64 or any(c not in '0123456789abcdef' for c in digest):
+                  raise SystemExit('data_seed_url requires HTTPS and a 64-hex data_seed_sha256')
+              with urllib.request.urlopen(url, timeout=120) as src:
+                  blob = src.read(64 * 1024 * 1024 + 1)
+              if len(blob) > 64 * 1024 * 1024 or hashlib.sha256(blob).hexdigest() != digest:
+                  raise SystemExit('Downloaded data.dbr size or SHA-256 mismatch')
+              seed.parent.mkdir(parents=True, exist_ok=True)
+              seed.write_bytes(blob)
+              inputs_json.unlink(missing_ok=True)
+              print(f'Loaded explicit preserved data.dbr ({len(blob)} bytes, sha256={digest})')
+          elif rebuild:
+              seed.unlink(missing_ok=True)
+              inputs_json.unlink(missing_ok=True)
+              print('rebuild_data_seed=true: removed cached data.dbr')
+          elif seed.is_file():
+              print(f'Reusing cached data.dbr ({seed.stat().st_size} bytes, sha256={hashlib.sha256(seed.read_bytes()).hexdigest()})')
+          else:
+              print('No cached data.dbr present; prepare-macos-install.py will generate a new seed')
+          PY
           if [ '${{ inputs.root_storage }}' = true ]; then
             python3 ../device/scripts/prepare-macos-install.py
           else
             python3 ../device/scripts/prepare-macos-install.py --reuse-policies
           fi
+      - name: Record macOS Data seed digest
+        id: data-seed-digest
+        if: always() && hashFiles('UniXNU/out/sheng/macos-27.3-26C5035r/sheng_macos/runtime/data.dbr') != ''
+        run: |
+          python3 - <<'PYTHON'
+          import hashlib, os
+          from pathlib import Path
+          seed = Path('UniXNU/out/sheng/macos-27.3-26C5035r/sheng_macos/runtime/data.dbr')
+          sha = hashlib.sha256(seed.read_bytes()).hexdigest()[:16]
+          with Path(os.environ['GITHUB_OUTPUT']).open('a') as output:
+              output.write('sha=' + sha + '\n')
+          print('Active data.dbr sha256 prefix:', sha)
+          PYTHON
       - name: Build images
         id: build-images
         working-directory: device
@@ -324,6 +396,14 @@ jobs:
             UniXNU/out/sheng/*/*/tree/build/sheng-source-storage/*.log
             UniXNU/out/sheng/*/*/tree/build/sheng-source-storage/*.command.json
           retention-days: 1
+      - name: Save preserved macOS Data seed
+        if: always() && steps.data-seed-digest.outputs.sha != '' && steps.data-seed-cache.outputs.cache-matched-key != format('{0}-{1}', steps.data-seed-key.outputs.prefix, steps.data-seed-digest.outputs.sha)
+        continue-on-error: true
+        uses: actions/cache/save@v4
+        with:
+          key: ${{ steps.data-seed-key.outputs.prefix }}-${{ steps.data-seed-digest.outputs.sha }}
+          path: |
+            UniXNU/out/sheng/macos-27.3-26C5035r/sheng_macos/runtime/data.dbr
       - name: Save build inputs
         if: always() && (steps.build-images.outcome == 'success' || hashFiles('UniXNU/out/sheng/macos-27.3-26C5035r/sheng_macos/tree/build/mesa-compiler-macos27/src/compiler/nir/libnir.a') != '') && (steps.build-cache.outputs.cache-hit != 'true' || inputs.rebuild_data_seed)
         uses: actions/cache/save@v4
