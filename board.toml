@@ -296,8 +296,11 @@ ramdisk_max_bytes = 199229440
 "bluetooth_target" = "macos27"
 "wifi_bin_prefix" = "bin"
 
+["os_overrides"."macos-27.3-26C5035r"."adt"."product"."u32"]
+"artwork-device-subtype" = 0
+
 ["os_overrides"."macos-27.3-26C5035r"]
-"remove" = ["payload.skip_setup_tool", "payload.runtime.wallpapers", "payload.runtime.audio_system_plugins", "payload.runtime.wifi_launchd_cache", "payload.runtime.appsync", "payload.runtime.launchd_job_environment"]
+"remove" = ["payload.skip_setup_tool", "payload.runtime.wallpapers", "payload.runtime.audio_system_plugins", "payload.runtime.wifi_launchd_cache", "payload.runtime.appsync", "payload.runtime.launchd_job_environment", "adt.product.u32.partially-occluded-display", "adt.product.u32.has-round-cornered-mac-display", "adt.product.u32.oled-display", "adt.product.u32.supports-burnin-mitigation"]
 
 ["os_overrides"."macos-27.3-26C5035r"."components"]
 # SoftwareAES: NativeAES.cpp is compiled against the 26C5035r IOAESAccelerator fixture (build-gop-legacy-display-27.py), not with
