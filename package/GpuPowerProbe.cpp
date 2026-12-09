@@ -1843,6 +1843,8 @@ constexpr unsigned kGpuTop = 8;
 constexpr unsigned kGpuSpanMax = 8;   // `gpu-dcvs-span` at most
 constexpr unsigned kGpuKeep = 16;     // windows whose busiest span decides a step down
 extern "C" volatile uint64_t native_legacy_last_display_wait __attribute__((weak_import));
+extern "C" volatile int32_t native_keyboard_hid_stats[6] __attribute__((weak_import));
+extern "C" volatile uint32_t native_legacy_swap_accepted_count __attribute__((weak_import));
 extern "C" {
 // [0] 1 running, [1] level now, [2] changes, [3] failed votes, [4] busy % over the last 10 s, [5..12] % of those 10 s at levels 1..8,
 // [13] touch boosts, [14] wake boosts
@@ -1948,7 +1950,11 @@ void gpuDcvsThread(void *, wait_result_t) {
     uint64_t boostAbs = 0, touchEnd = 0, wakeEnd = 0, wakeAbs = 0;
     nanoseconds_to_absolutetime((uint64_t)bootArg("gpu-dcvs-boost-ms", 1000) * 1000000, &boostAbs);
     nanoseconds_to_absolutetime(50000000ull, &wakeAbs);
-    uint32_t touches = &native_hid_input_events ? native_hid_input_events[6] : 0;
+    uint32_t touches = (&native_hid_input_events ? native_hid_input_events[6] : 0) +
+                       (&native_keyboard_hid_stats ? static_cast<uint32_t>(native_keyboard_hid_stats[1]) : 0);
+    uint32_t lastSwaps = &native_legacy_swap_accepted_count ? native_legacy_swap_accepted_count : 0;
+    uint64_t lastSwapNs = 0;
+    bool haveSwap = false;
     bool idle = false, idlePoll = false;
     const bool tracePerf=bootArg("gpu-perf",0)==1;unsigned perfTick=0;
     for (;;) {
@@ -1997,10 +2003,29 @@ void gpuDcvsThread(void *, wait_result_t) {
         uint64_t quiet = 0;
         if (!lightActive && !spanActive) absolutetime_to_nanoseconds(t - idleSince, &quiet);
         if (active || lightActive) idleSince = t;
-        if (boostAbs && &native_hid_input_events && native_hid_input_events[6] != touches) {
-            touches = native_hid_input_events[6];
+        const uint32_t nowHid = (&native_hid_input_events ? native_hid_input_events[6] : 0) +
+                                (&native_keyboard_hid_stats ? static_cast<uint32_t>(native_keyboard_hid_stats[1]) : 0);
+        if (boostAbs && nowHid != touches) {
+            touches = nowHid;
             if (t >= touchEnd) native_gpu_dcvs[13] = native_gpu_dcvs[13] + 1;
             touchEnd = t + boostAbs;
+        }
+        if (&native_legacy_swap_accepted_count) {
+            const uint32_t nowSwaps = native_legacy_swap_accepted_count;
+            if (nowSwaps != lastSwaps) {
+                uint64_t nowNs = 0;
+                absolutetime_to_nanoseconds(t, &nowNs);
+                lastSwaps = nowSwaps;
+                if (!haveSwap || (nowNs >= lastSwapNs && (nowNs - lastSwapNs) >= 120000000ull)) {
+                    const uint64_t swapWake = wakeAbs * 4ull;
+                    if (t + swapWake > wakeEnd) {
+                        wakeEnd = t + swapWake;
+                        native_gpu_dcvs[14] = native_gpu_dcvs[14] + 1;
+                    }
+                }
+                lastSwapNs = nowNs;
+                haveSwap = true;
+            }
         }
         if (&sheng_thermal_boost_snapshot) {
             ShengThermalBoostSnapshot tsnap = {};

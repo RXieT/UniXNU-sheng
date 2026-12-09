@@ -75,6 +75,7 @@ extern volatile uint32_t native_adreno_method_stats[20][4] __attribute__((weak_i
 uint32_t native_adreno_submit_count(void) __attribute__((weak_import));
 extern volatile uint32_t native_hid_input_events[8] __attribute__((weak_import));
 extern volatile int32_t native_keyboard_hid_stats[6] __attribute__((weak_import));
+extern volatile uint32_t native_legacy_swap_accepted_count __attribute__((weak_import));
 extern volatile uint32_t native_thermal_info[9] __attribute__((weak_import));
 extern volatile uint32_t native_thermal_over[3] __attribute__((weak_import));
 extern volatile int32_t native_thermal_now[8] __attribute__((weak_import));
@@ -720,6 +721,9 @@ void governorThread(void *, wait_result_t) {
     uint32_t submits = gpuSubmitCount();
     uint64_t lastSubmitNs = 0;
     bool haveSubmit = false;
+    uint32_t lastSwaps = &native_legacy_swap_accepted_count ? native_legacy_swap_accepted_count : 0;
+    uint64_t lastSwapNs = 0;
+    bool haveSwap = false;
     uint64_t winNs = 0, khzNs[3] = {}, busyNs[3] = {};
     uint32_t changes[3] = {};
     uint32_t full[3] = {}, late[3] = {};
@@ -755,6 +759,29 @@ void governorThread(void *, wait_result_t) {
                 }
                 lastSubmitNs = nowNs;
                 haveSubmit = true;
+            }
+        }
+        if (&native_legacy_swap_accepted_count) {
+            const uint32_t nowSwaps = native_legacy_swap_accepted_count;
+            if (nowSwaps != lastSwaps) {
+                uint64_t nowNs = 0;
+                absolutetime_to_nanoseconds(t, &nowNs);
+                lastSwaps = nowSwaps;
+                if (frameAbs && haveSwap && nowNs >= lastSwapNs && (nowNs - lastSwapNs) <= 64000000ull) {
+                    if (t >= frameEnd) native_cpufreq_frame[0] = native_cpufreq_frame[0] + 1;
+                    if (t + frameAbs > frameEnd) frameEnd = t + frameAbs;
+                }
+                // USB/Bluetooth mouse drags do not increment touch/cover HID counters: give a crisp
+                // 350 ms wake boost when display swaps resume after >= 120 ms idle.
+                if (gHidBoost && boostAbs && (!haveSwap || (nowNs >= lastSwapNs && (nowNs - lastSwapNs) >= 120000000ull))) {
+                    const uint64_t swapBoost = boostAbs / 3ull;
+                    if (swapBoost && t + swapBoost > boostEnd) {
+                        if (t >= boostEnd) native_cpufreq_boosts = native_cpufreq_boosts + 1;
+                        boostEnd = t + swapBoost;
+                    }
+                }
+                lastSwapNs = nowNs;
+                haveSwap = true;
             }
         }
         const bool framing = t < frameEnd;
@@ -1109,7 +1136,7 @@ extern "C" void sheng_cpufreq_poll(void) {
 }
 
 extern "C" void sheng_cpufreq_probe(void) {
-    unsigned mode = 0, capMHz = 0, minMHz = 0, eMinMHz = 768, boostMs = 1000, frameMs = 300, framePct = 60, primeFramePct = 100, hidBoost = 1;
+    unsigned mode = 0, capMHz = 0, minMHz = 0, eMinMHz = 768, boostMs = 1000, frameMs = 300, framePct = 72, primeFramePct = 100, hidBoost = 1;
     unsigned boostEn = 0, boostMaxC = 95, boostResumeC = 0, memBcmEn = 1, thermalLegacy = 0, eShedEn = 1, goldShedEn = 1, d2ShedTurbo = 0;
     PE_parse_boot_argn("cpufreq", &mode, sizeof(mode));
     PE_parse_boot_argn("cpufreq-cap", &capMHz, sizeof(capMHz));
