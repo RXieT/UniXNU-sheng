@@ -36,11 +36,16 @@ extern "C" {
 
 extern "C" {
 volatile int32_t sheng_battery_ac_connected = -1;
-// Weak default so standalone builds work with kern.unixnu_charge_limit while allowing a central policy controller to override.
+// Weak defaults so static kernel link works standalone while allowing a central policy controller to override.
 volatile uint32_t sheng_charge_limit_pct __attribute__((weak)) = 0u;
-extern volatile uint32_t sheng_pm_settings_mask __attribute__((weak_import));
+volatile uint32_t sheng_pm_settings_mask __attribute__((weak)) = (1u << 2);
 extern volatile uint32_t native_legacy_panel_off __attribute__((weak_import));
-extern void sheng_power_policy_set_ac(int connected) __attribute__((weak_import));
+void sheng_power_policy_set_ac(int connected) __attribute__((weak)) {
+    if (connected)
+        __atomic_fetch_or(&sheng_pm_settings_mask, (1u << 16), __ATOMIC_RELEASE);
+    else
+        __atomic_fetch_and(&sheng_pm_settings_mask, ~(1u << 16), __ATOMIC_RELEASE);
+}
 }
 
 extern "C" void qcom_dwc3_vbus(int) __attribute__((weak_import));
