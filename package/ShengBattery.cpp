@@ -37,10 +37,10 @@ extern "C" {
 extern "C" {
 volatile int32_t sheng_battery_ac_connected = -1;
 // Weak defaults so static kernel link works standalone while allowing a central policy controller to override.
-volatile uint32_t sheng_charge_limit_pct __attribute__((weak)) = 0u;
-volatile uint32_t sheng_pm_settings_mask __attribute__((weak)) = (1u << 2);
+__attribute__((weak)) volatile uint32_t sheng_charge_limit_pct = 0u;
+__attribute__((weak)) volatile uint32_t sheng_pm_settings_mask = (1u << 2);
 extern volatile uint32_t native_legacy_panel_off __attribute__((weak_import));
-void sheng_power_policy_set_ac(int connected) __attribute__((weak)) {
+__attribute__((weak)) void sheng_power_policy_set_ac(int connected) {
     if (connected)
         __atomic_fetch_or(&sheng_pm_settings_mask, (1u << 16), __ATOMIC_RELEASE);
     else
