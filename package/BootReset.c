@@ -45,6 +45,11 @@ static int platform_power_invoke(uint32_t fid) {
 static int platform_halt_restart(unsigned type) {
   IOLog("[power] platform request %u off=%d reset=%d\n", type,
         platform_off_available, platform_reset_available);
+  if (type == kPEHaltCPU || type == kPEUPSDelayHaltCPU) {
+    // Keep the firmware watchdog from resetting during shutdown handover (pure SMC, interrupt-safe).
+    smc2(BR_WDT_PING, 0, 0, NULL);
+    smc2(BR_WDT_CONTROL, BR_WDT_DISABLE, 0, NULL);
+  }
   return boot_power_dispatch(type, platform_off_available, platform_reset_available,
                              platform_power_invoke);
 }
@@ -126,6 +131,20 @@ int boot_reset_mark_bootloader(char *text, unsigned cap) {
   if (m.f.owner != m.a.ee) {snprintf(text, cap, "mark refused: apid %d is owned by EE %d", m.f.apid, m.f.owner); unmap_all(&m); return 5;}
   rc = br_set_bootloader(m.obs, m.chn, &m.a, m.f.apid, &before, &after);
   snprintf(text, cap, "mark: cell %02x -> %02x rc=%d", before, after, rc);
+  unmap_all(&m);
+  return rc ? 10 + rc : 0;
+}
+
+// Clears any stale "bootloader" reboot reason back to normal boot (0) on non-autoreset desktop boots so clean shutdowns and
+// charger plug-ins do not trap the tablet in fastboot mode.
+int boot_reset_clear_bootloader(char *text, unsigned cap) {
+  struct reset_maps m;
+  uint8_t before = 0xff, after = 0xff;
+  int rc = open_maps(&m, 1);
+  if (rc) {if (text && cap) snprintf(text, cap, "clear refused: open=%d find=%d", rc, m.find); unmap_all(&m); return rc;}
+  if (m.f.owner != m.a.ee) {if (text && cap) snprintf(text, cap, "clear refused: apid %d is owned by EE %d", m.f.apid, m.f.owner); unmap_all(&m); return 5;}
+  rc = br_clear_bootloader(m.obs, m.chn, &m.a, m.f.apid, &before, &after);
+  if (text && cap) snprintf(text, cap, "clear: cell %02x -> %02x rc=%d", before, after, rc);
   unmap_all(&m);
   return rc ? 10 + rc : 0;
 }

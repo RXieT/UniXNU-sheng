@@ -53,6 +53,10 @@
 #include <IOKit/IOService.h>
 #include <IOKit/IOLib.h>
 #include <IOKit/IOMemoryDescriptor.h>
+#include <IOKit/IOMessage.h>
+#if defined(XNU_TARGET_OS_OSX) && XNU_TARGET_OS_OSX
+#include <IOKit/pwr_mgt/RootDomain.h>
+#endif
 #include <libkern/c++/OSSharedPtr.h>
 #include <kern/thread.h>
 #include <pexpert/pexpert.h>
@@ -1883,6 +1887,23 @@ bool gpuVote(unsigned level) {
     native_gpu_perf_vote[0] = level; native_gpu_perf_vote[1] = bw;
     return true;
 }
+#if defined(XNU_TARGET_OS_OSX) && XNU_TARGET_OS_OSX
+volatile uint32_t gGpuAsleep;
+volatile uint32_t gGpuSleepQuiesced;
+IONotifier *gGpuSleepNotifier;
+
+IOReturn gpuSleepWake(void *, void *, natural_t message, IOService *, void *, vm_size_t) {
+    if (message == kIOMessageSystemWillSleep) {
+        __atomic_store_n(&gGpuSleepQuiesced, 0u, __ATOMIC_RELEASE);
+        __atomic_store_n(&gGpuAsleep, 1u, __ATOMIC_RELEASE);
+        for (unsigned i = 0; i < 40 && !__atomic_load_n(&gGpuSleepQuiesced, __ATOMIC_ACQUIRE); ++i) IOSleep(2);
+    } else if (message == kIOMessageSystemHasPoweredOn || message == kIOMessageSystemWillNotSleep) {
+        __atomic_store_n(&gGpuAsleep, 0u, __ATOMIC_RELEASE);
+        __atomic_store_n(&gGpuSleepQuiesced, 0u, __ATOMIC_RELEASE);
+    }
+    return kIOReturnSuccess;
+}
+#endif
 void gpuPerfTick(uint64_t busyTicks) {
  static NativeGpuPerfCounters counters;static bool configured=false;
  static uint64_t sample=0,lastBusy=0;
@@ -1956,9 +1977,43 @@ void gpuDcvsThread(void *, wait_result_t) {
     uint64_t lastSwapNs = 0;
     bool haveSwap = false;
     bool idle = false, idlePoll = false;
+#if defined(XNU_TARGET_OS_OSX) && XNU_TARGET_OS_OSX
+    bool asleepHandled = false;
+#endif
     const bool tracePerf=bootArg("gpu-perf",0)==1;unsigned perfTick=0;
     for (;;) {
         IOSleep(idlePoll ? 48 : 16);
+#if defined(XNU_TARGET_OS_OSX) && XNU_TARGET_OS_OSX
+        if (!gGpuSleepNotifier && IOService::getPMRootDomain()) {
+            gGpuSleepNotifier = registerSleepWakeInterest(gpuSleepWake, nullptr, nullptr);
+        }
+        if (__atomic_load_n(&gGpuAsleep, __ATOMIC_ACQUIRE)) {
+            if (!asleepHandled) {
+                touchEnd = 0;
+                wakeEnd = 0;
+                if (cur > 1u && gpuVote(1u)) {
+                    cur = 1u;
+                    native_gpu_dcvs[1] = cur;
+                    native_gpu_dcvs[2] = native_gpu_dcvs[2] + 1;
+                    down = 0;
+                    hold = 0;
+                }
+                idle = true;
+                idlePoll = true;
+                asleepHandled = true;
+                __atomic_store_n(&gGpuSleepQuiesced, 1u, __ATOMIC_RELEASE);
+            }
+            IOSleep(50);
+            continue;
+        }
+        if (asleepHandled) {
+            lastBusy = gpuBusyTicks();
+            lastT = mach_absolute_time();
+            idleSince = lastT;
+            asleepHandled = false;
+            continue;
+        }
+#endif
         const uint64_t busy = gpuBusyTicks(), t = mach_absolute_time();
         if(tracePerf && !(++perfTick&1))gpuPerfTick(busy);
         uint64_t ns = 0;

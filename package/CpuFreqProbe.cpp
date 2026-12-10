@@ -41,6 +41,10 @@
 #include <IOKit/IOService.h>
 #include <IOKit/IOLib.h>
 #include <IOKit/IOMemoryDescriptor.h>
+#include <IOKit/IOMessage.h>
+#if defined(XNU_TARGET_OS_OSX) && XNU_TARGET_OS_OSX
+#include <IOKit/pwr_mgt/RootDomain.h>
+#endif
 #include <pexpert/pexpert.h>
 #include <kern/thread.h>
 #include <mach/mach_time.h>
@@ -690,6 +694,24 @@ void setLevel(unsigned d, unsigned at) {
     w.votedKHz = levelKHz(gLevels[d], at);
 }
 
+#if defined(XNU_TARGET_OS_OSX) && XNU_TARGET_OS_OSX
+volatile uint32_t gCpuAsleep;
+volatile uint32_t gCpuSleepQuiesced;
+IONotifier *gCpuSleepNotifier;
+
+IOReturn cpuSleepWake(void *, void *, natural_t message, IOService *, void *, vm_size_t) {
+    if (message == kIOMessageSystemWillSleep) {
+        __atomic_store_n(&gCpuSleepQuiesced, 0u, __ATOMIC_RELEASE);
+        __atomic_store_n(&gCpuAsleep, 1u, __ATOMIC_RELEASE);
+        for (unsigned i = 0; i < 40 && !__atomic_load_n(&gCpuSleepQuiesced, __ATOMIC_ACQUIRE); ++i) IOSleep(2);
+    } else if (message == kIOMessageSystemHasPoweredOn || message == kIOMessageSystemWillNotSleep) {
+        __atomic_store_n(&gCpuAsleep, 0u, __ATOMIC_RELEASE);
+        __atomic_store_n(&gCpuSleepQuiesced, 0u, __ATOMIC_RELEASE);
+    }
+    return kIOReturnSuccess;
+}
+#endif
+
 void governorThread(void *, wait_result_t) {
     uint64_t lastIdle[kCpus] = {}, lastT = mach_absolute_time();
     for (unsigned c = 0; c < kCpus; ++c) lastIdle[c] = sheng_cpu_idle_mach((int)c);
@@ -736,8 +758,55 @@ void governorThread(void *, wait_result_t) {
     uint64_t d1ClipHoldNs = 0, d1ActiveHoldNs = 0;
     sheng_gold_shed_state goldShedSt = {};
     uint32_t curRecMask = SHENG_CPU_MASK_ALL;
+#if defined(XNU_TARGET_OS_OSX) && XNU_TARGET_OS_OSX
+    bool asleepHandled = false;
+#endif
     for (;;) {
         IOSleep(fastPoll ? 8 : (idlePoll ? 40 : 16));
+#if defined(XNU_TARGET_OS_OSX) && XNU_TARGET_OS_OSX
+        if (!gCpuSleepNotifier && IOService::getPMRootDomain()) {
+            gCpuSleepNotifier = registerSleepWakeInterest(cpuSleepWake, nullptr, nullptr);
+        }
+        if (__atomic_load_n(&gCpuAsleep, __ATOMIC_ACQUIRE)) {
+            if (!asleepHandled) {
+                boostEnd = 0;
+                frameEnd = 0;
+                IOLockLock(gLock);
+                for (unsigned d = 0; d < 3; ++d) {
+                    downNs[d] = 0;
+                    if (gDomain[d].va && ready[d] && gLevels[d].count > 0 && (rd32(gDomain[d].va, kRegEnable) & 1)) {
+                        cur[d] = 0;
+                        setLevel(d, 0);
+                    }
+                }
+                if (gL3.va && gL3.voted > 0 && (rd32(gL3.va, kRegEnable) & 1)) {
+                    wr32(gL3.va, kRegL3Vote, 0u);
+                    gL3.voted = 0;
+                    gL3.votedKHz = gL3LutBounds.minKHz;
+                }
+                IOLockUnlock(gLock);
+                if (gMemBcm.ready) {
+                    reclaimMemBcmInFlight();
+                    if (gMemBcm.tier > 0 && applyMemBcmTier(0)) memTier = 0;
+                    memDownNs = 0;
+                }
+                asleepHandled = true;
+                __atomic_store_n(&gCpuSleepQuiesced, 1u, __ATOMIC_RELEASE);
+            }
+            IOSleep(50);
+            continue;
+        }
+        if (asleepHandled) {
+            IOLockLock(gLock);
+            if (gL3.va && gMode >= 3 && (rd32(gL3.va, kRegEnable) & 1)) voteL3();
+            IOLockUnlock(gLock);
+            lastT = mach_absolute_time();
+            for (unsigned c = 0; c < kCpus; ++c) lastIdle[c] = sheng_cpu_idle_mach((int)c);
+            fastPoll = false;
+            idlePoll = false;
+            asleepHandled = false;
+        }
+#endif
         const uint64_t t = mach_absolute_time(), dt = t - lastT;
         lastT = t;
         if (!dt) continue;

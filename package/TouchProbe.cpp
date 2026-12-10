@@ -10,6 +10,10 @@
 #include <IOKit/IOLib.h>
 #include <IOKit/IOMemoryDescriptor.h>
 #include <IOKit/IOBufferMemoryDescriptor.h>
+#include <IOKit/IOMessage.h>
+#if defined(XNU_TARGET_OS_OSX) && XNU_TARGET_OS_OSX
+#include <IOKit/pwr_mgt/RootDomain.h>
+#endif
 #include <string.h>
 #include <libkern/c++/OSSharedPtr.h>
 #include <kern/thread.h>
@@ -629,6 +633,27 @@ extern "C" {volatile uint32_t native_touch_irq_stats[4];}   // [0] 0 not armed, 
 static volatile uint32_t gTouchIrqEvents;
 static volatile uint32_t *gTouchPin;
 static uint32_t gTouchIrqCfg;
+#if defined(XNU_TARGET_OS_OSX) && XNU_TARGET_OS_OSX
+static volatile uint32_t gTouchAsleep;
+static volatile uint32_t gTouchSleepQuiesced;
+static IONotifier *gTouchSleepNotifier;
+
+static IOReturn touchSleepWake(void *, void *, natural_t message, IOService *, void *, vm_size_t) {
+    if (message == kIOMessageSystemWillSleep) {
+        __atomic_store_n(&gTouchSleepQuiesced, 0u, __ATOMIC_RELEASE);
+        __atomic_store_n(&gTouchAsleep, 1u, __ATOMIC_RELEASE);
+        __atomic_fetch_add(&gTouchIrqEvents, 1u, __ATOMIC_RELEASE);
+        thread_wakeup((event_t)&gTouchIrqEvents);
+        for (unsigned i = 0; i < 40 && !__atomic_load_n(&gTouchSleepQuiesced, __ATOMIC_ACQUIRE); ++i) IOSleep(2);
+    } else if (message == kIOMessageSystemHasPoweredOn || message == kIOMessageSystemWillNotSleep) {
+        __atomic_store_n(&gTouchAsleep, 0u, __ATOMIC_RELEASE);
+        __atomic_store_n(&gTouchSleepQuiesced, 0u, __ATOMIC_RELEASE);
+        __atomic_fetch_add(&gTouchIrqEvents, 1u, __ATOMIC_RELEASE);
+        thread_wakeup((event_t)&gTouchIrqEvents);
+    }
+    return kIOReturnSuccess;
+}
+#endif
 static struct {
     IOLock *lock;
     touch_trace_row *ring;
@@ -893,7 +918,60 @@ static void touchThread(void *, wait_result_t) {
         bool staleDrained = false;
         bool staleRedozed = false;
         bool skipWait = false;
+#if defined(XNU_TARGET_OS_OSX) && XNU_TARGET_OS_OSX
+        bool touchAsleepHandled = false;
+        if (!gTouchSleepNotifier && IOService::getPMRootDomain()) {
+            gTouchSleepNotifier = registerSleepWakeInterest(touchSleepWake, nullptr, nullptr);
+        }
+#endif
         for (;;) {
+#if defined(XNU_TARGET_OS_OSX) && XNU_TARGET_OS_OSX
+            if (!gTouchSleepNotifier && IOService::getPMRootDomain()) {
+                gTouchSleepNotifier = registerSleepWakeInterest(touchSleepWake, nullptr, nullptr);
+            }
+            if (__atomic_load_n(&gTouchAsleep, __ATOMIC_ACQUIRE)) {
+                if (!touchAsleepHandled) {
+                    if (native_touch_contacts != 0) {
+                        native_touch_contacts = 0;
+                        publish(0, nullptr);
+                    }
+                    if (!dozeAsked) {
+                        dozeAsked = true;
+                        native_touch_doze[0] = native_touch_doze[0] + 1;
+                        native_touch_doze[2] = 0;
+                        if (nvt_set_custom_cmd(&s->chip, 0x01, 0x02)) native_touch_doze[1] = native_touch_doze[1] + 1;
+                    }
+                    if (irqArmed) setTouchIrqEnabled(false);
+                    touchAsleepHandled = true;
+                    __atomic_store_n(&gTouchSleepQuiesced, 1u, __ATOMIC_RELEASE);
+                }
+                if (irqArmed) {
+                    const uint32_t curEvt = __atomic_load_n(&gTouchIrqEvents, __ATOMIC_ACQUIRE);
+                    assert_wait((event_t)&gTouchIrqEvents, THREAD_UNINT);
+                    if (!__atomic_load_n(&gTouchAsleep, __ATOMIC_ACQUIRE) ||
+                        __atomic_load_n(&gTouchIrqEvents, __ATOMIC_ACQUIRE) != curEvt) {
+                        clear_wait(current_thread(), THREAD_AWAKENED);
+                    } else {
+                        thread_block(THREAD_CONTINUE_NULL);
+                    }
+                } else {
+                    IOSleep(50);
+                }
+                continue;
+            }
+            if (touchAsleepHandled) {
+                consecutiveStale = 0;
+                staleDrained = false;
+                staleRedozed = false;
+                skipWait = false;
+                dozeAsked = false;
+                lastContact = mach_absolute_time();
+                lastWake = lastContact;
+                seen = __atomic_load_n(&gTouchIrqEvents, __ATOMIC_ACQUIRE);
+                if (irqArmed) setTouchIrqEnabled(true);
+                touchAsleepHandled = false;
+            }
+#endif
             if (irqArmed && !skipWait) {
                 assert_wait((event_t)&gTouchIrqEvents, THREAD_UNINT);
                 if (gTouchIrqEvents != seen) clear_wait(current_thread(), THREAD_AWAKENED);
