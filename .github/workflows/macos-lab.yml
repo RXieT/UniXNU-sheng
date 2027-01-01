@@ -15,16 +15,16 @@ on:
         description: CPU page size (16k default 16K/4K hybrid; 4k optional)
         type: choice
         options: ["16k", "4k"]
-        default: "16k"
+        default: "4k"
       ram:
         description: UEFI RAM memory-map target (all builds boot-8gb.img, boot-12gb.img and boot-16gb.img)
         type: choice
         options: ["all", "8gb", "12gb", "16gb"]
-        default: "all"
+        default: "8gb"
       root_storage:
         description: Build the userdata root image
         type: boolean
-        default: true
+        default: false
       export_build_inputs:
         description: Export cached XNU objects and the SDK for a local build
         type: boolean
@@ -58,8 +58,16 @@ jobs:
       HOMEBREW_NO_AUTO_UPDATE: 1
       GITHUB_TOKEN: ${{ github.token }}
       UNIXNU_UNIQUE_CHIP_ID: ${{ secrets.UNIXNU_UNIQUE_CHIP_ID }}
+      UNIXNU_DATA_VOLUME_UUID: ${{ secrets.UNIXNU_DATA_VOLUME_UUID }}
       UNIXNU_LAB_PASSWORD: ${{ secrets.UNIXNU_LAB_PASSWORD }}
     steps:
+      - name: Require original build identity and boot-only target
+        run: |
+          test -n "$UNIXNU_LAB_PASSWORD"
+          [[ "$UNIXNU_DATA_VOLUME_UUID" =~ ^[0-9A-Fa-f]{8}(-[0-9A-Fa-f]{4}){3}-[0-9A-Fa-f]{12}$ ]]
+          [[ "$UNIXNU_UNIQUE_CHIP_ID" =~ ^[0-9A-Fa-f]{8}$ ]]
+          test '${{ inputs.root_storage }}' = false
+          test '${{ inputs.ram }}' = 8gb
       - name: Check out device sources
         uses: actions/checkout@v4
         with:
@@ -191,7 +199,6 @@ jobs:
             UniXNU/out/feeds
             NativeMetal/target
             ${{ steps.refs.outputs.work_dir }}/tree/build/native-metal
-            ${{ steps.refs.outputs.work_dir }}/runtime/data.dbr
             device/drivers/Ath12kWifi/deps
             device/.cache/firmware
 
@@ -266,6 +273,13 @@ jobs:
           DEFCONFIG: ${{ steps.refs.outputs.defconfig }}
           UNIXNU_ROOT: ${{ github.workspace }}/UniXNU
         run: |
+          if [[ "$DEFCONFIG" = sheng_macos_4k_defconfig ]]; then
+            python3 - <<'PY'
+          from pathlib import Path
+          board = Path('../device/board.toml')
+          board.write_text(board.read_text().replace('"sheng_macos_defconfig"', '"sheng_macos_4k_defconfig"'))
+          PY
+          fi
           ./unixnu defconfig "$DEFCONFIG" -D ../device --os macos-27
           ./unixnu fetch --os macos-27
           if [ '${{ inputs.root_storage }}' = true ]; then
@@ -286,52 +300,24 @@ jobs:
             --unixnu ../UniXNU \
             --uefi ../uefi-sheng
 
-      - name: Build root storage
-        if: inputs.root_storage
-        working-directory: UniXNU
-        run: |
-          python3 - <<'PY'
-          import subprocess, sys
-          sys.path.insert(0, 'scripts')
-          from unixnu.cli import parser
-          from unixnu.config import Context
-          ctx = Context(parser().parse_args(['build', 'userdata', '-D', '../device', '--os', 'macos-27']))
-          objects = []
-          for window in ctx.board['userdata']['windows']:
-              name = window['name']
-              objects += ['--object', f'{name}.vroot={ctx.tree}/build/verified-root-{name}/hashes.bin']
-          subprocess.run(['./unixnu', 'build', 'userdata', '--os', 'macos-27', *objects], check=True)
-          PY
-
-      - name: Stage device artifacts
+      - name: Check Data identity and encrypt the staging image for local seed replacement
         env:
-          BUILD_ROOT_STORAGE: ${{ inputs.root_storage }}
           WORK_DIR: ${{ steps.refs.outputs.work_dir }}
         run: |
-          mkdir -p artifacts
-          cp "$WORK_DIR"/boot/boot*.img "$WORK_DIR/payload/payload.img" "$WORK_DIR/kernel/kernel.macho" "$WORK_DIR/package.manifest.json" artifacts/
-          [ -f "$WORK_DIR/runtime/data.dbr" ] && cp "$WORK_DIR/runtime/data.dbr" artifacts/
-          if [ "$BUILD_ROOT_STORAGE" = true ] && [ -f "$WORK_DIR/userdata/userdata-root.img" ]; then
-            cp "$WORK_DIR/userdata/userdata-root.json" artifacts/
-            zstd -T0 -3 --sparse "$WORK_DIR/userdata/userdata-root.img" -o artifacts/userdata-root.img.zst
-          fi
-
+          python3 - <<'PY'
+          import json, os, pathlib, uuid
+          data = json.loads((pathlib.Path(os.environ['WORK_DIR']) / 'runtime/inputs.json').read_text())
+          if uuid.UUID(data['data_volume_uuid']) != uuid.UUID(os.environ['UNIXNU_DATA_VOLUME_UUID']):
+              raise SystemExit('Data UUID mismatch')
+          PY
+          "$(brew --prefix openssl@3)/bin/openssl" cms -encrypt -binary -aes256 -outform DER \
+            -in "$WORK_DIR/boot/boot-8gb.img" -out boot-staging.cms device/configs/boot-recipient.crt
       - uses: actions/upload-artifact@v4
         with:
-          name: sheng-macos-27-${{ inputs.page_size }}
-          path: artifacts/
+          name: sheng-boot-staging
+          path: boot-staging.cms
+          if-no-files-found: error
           compression-level: 0
-          retention-days: 1
-
-      - uses: actions/upload-artifact@v4
-        if: failure()
-        with:
-          name: build-logs-${{ inputs.page_size }}
-          path: |
-            UniXNU/out/sheng/*/*/logs/*.log
-            UniXNU/out/sheng/*/*/tree/build/native-metal/*.log
-            UniXNU/out/sheng/*/*/tree/build/sheng-source-storage/*.log
-            UniXNU/out/sheng/*/*/tree/build/sheng-source-storage/*.command.json
           retention-days: 1
 
       - name: Save build inputs
@@ -343,7 +329,6 @@ jobs:
             UniXNU/out/feeds
             NativeMetal/target
             ${{ steps.refs.outputs.work_dir }}/tree/build/native-metal
-            ${{ steps.refs.outputs.work_dir }}/runtime/data.dbr
             device/drivers/Ath12kWifi/deps
             device/.cache/firmware
 

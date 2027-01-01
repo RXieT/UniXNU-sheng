@@ -304,6 +304,11 @@ def patched_load_toml(path):
         for key in list(pkg):
             if defconfig.startswith('sheng_macos') and key.startswith('macos-'):
                 pkg[key] = defconfig
+                if defconfig == 'sheng_macos_4k_defconfig':
+                    payload = data['os_overrides'][key]['payload']
+                    payload['kernel_args'] = [
+                        'vm_compression_limit=655360' if arg == 'vm_compression_limit=163840' else arg
+                        for arg in payload['kernel_args']]
             elif defconfig.startswith('sheng_ipados27') and key.startswith('ipados-27'):
                 pkg[key] = defconfig
     return data
