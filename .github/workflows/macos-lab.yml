@@ -3,6 +3,11 @@ name: sheng macOS lab
 on:
   workflow_dispatch:
     inputs:
+      runner:
+        description: Apple Silicon runner
+        type: choice
+        options: [macos-26, macos-15]
+        default: macos-26
       core_ref:
         description: UniXNU core ref (empty uses pinned configs/companion-pins.toml on tags/main, or matching branch on feature branches)
         type: string
@@ -38,7 +43,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: macos-lab-${{ github.ref }}-${{ inputs.export_build_inputs && 'inputs' || 'images' }}-${{ inputs.page_size }}
+  group: macos-lab-${{ github.ref }}-${{ inputs.runner }}-${{ inputs.export_build_inputs && 'inputs' || 'images' }}-${{ inputs.page_size }}
   cancel-in-progress: false
 
 jobs:
@@ -51,7 +56,7 @@ jobs:
 
   images:
     if: ${{ !inputs.export_build_inputs }}
-    runs-on: macos-26
+    runs-on: ${{ inputs.runner }}
     timeout-minutes: 360
     env:
       UNIXNU_IPSW_JOBS: 16

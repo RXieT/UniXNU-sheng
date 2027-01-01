@@ -1046,6 +1046,22 @@ void governorThread(void *, wait_result_t) {
                 uint64_t nowNs = 0;
                 absolutetime_to_nanoseconds(t, &nowNs);
                 submits = now;
+                // Mouse-driven desktop animation can resume without a local HID report.
+                if (gHidBoost && policy.allow_framing && !panelOff &&
+                    policy.hid_boost_mode == SHENG_CPUFREQ_HID_FULL &&
+                    boostAbs && haveSubmit && nowNs >= lastSubmitNs &&
+                    (nowNs - lastSubmitNs) >= 120000000ull) {
+                    uint64_t resumeSpan = 0;
+                    nanoseconds_to_absolutetime(250000000ull, &resumeSpan);
+                    if (resumeSpan > boostAbs) resumeSpan = boostAbs;
+                    if (resumeSpan) {
+                        const uint64_t resumeEnd = t + resumeSpan;
+                        if (resumeEnd > boostEnd) {
+                            if (t >= boostEnd) native_cpufreq_boosts = native_cpufreq_boosts + 1;
+                            boostEnd = resumeEnd;
+                        }
+                    }
+                }
                 if (policy.allow_framing && haveSubmit && nowNs >= lastSubmitNs && (nowNs - lastSubmitNs) <= 64000000ull) {
                     if (t >= frameEnd) native_cpufreq_frame[0] = native_cpufreq_frame[0] + 1;
                     frameEnd = t + frameAbs;
